@@ -604,8 +604,19 @@
       const remoteGlobalTs = remote._localTs || (remote._last_edited_at ? new Date(remote._last_edited_at).getTime() : 0);
 
       for (const key of allKeys) {
-        if (listName === 'dispo' && allDeletedTrucks.has((key || '').trim().toUpperCase())) {
-          continue; // Camion explicitement supprimé : NE JAMAIS RESSUSCITER
+        if (listName === 'dispo') {
+          const uKey = (key || '').trim().toUpperCase();
+          if (allDeletedTrucks.has(uKey)) {
+            continue; // Camion explicitement supprimé : NE JAMAIS RESSUSCITER
+          }
+          // ANTI-DOUBLON INTER-ÉQUIPES : Ne jamais ressusciter un camion présent dans une autre équipe
+          if (remoteItem && !localItem) {
+            const inOtherTeam = ['A1','A2','B1','B2','C1','C2','D1','D2'].some(oe => {
+              const odb = window['DB_' + oe];
+              return odb && Array.isArray(odb.dispo) && odb.dispo.some(d => (d.v||'').trim().toUpperCase() === uKey);
+            });
+            if (inOtherTeam) continue;
+          }
         }
         const localItem = localMap.get(key);
         const remoteItem = remoteMap.get(key);
@@ -731,7 +742,10 @@
     }
 
     mergeList('dispo', r => r.v);
-    mergeList('pannes', r => (r.immat + '|' + r.date + '|' + r.desc));
+    mergeList('pannes', r => {
+      const diClean = (r.di || '').toString().trim().toUpperCase();
+      return (diClean && diClean !== '—' && diClean !== '-') ? ('DI|' + diClean) : ((r.immat||'') + '|' + (r.date||'') + '|' + (r.desc||'').slice(0,30));
+    });
     mergeList('nc', r => r.n);
     // mergeGasoilList disabled
     mergeList('equip', r => r.tr);
@@ -1616,6 +1630,14 @@
     ]);
     merged.deleted_gasoil = Array.from(allDeletedGasoil);
 
+    const allDeletedPannes = new Set([
+      ...(local.deleted_pannes || []),
+      ...(cloud.deleted_pannes || []),
+      ...(safeBase.deleted_pannes || []),
+      ...(window._deletedPannes || [])
+    ]);
+    merged.deleted_pannes = Array.from(allDeletedPannes);
+
     // 1. Fusionner odo_weeks chronologiquement (union unique normalisée)
     const localWeeks = Array.isArray(local.odo_weeks) ? local.odo_weeks : [];
     const cloudWeeks = Array.isArray(cloud.odo_weeks) ? cloud.odo_weeks : [];
@@ -1733,6 +1755,13 @@
                 if (bItem) {
                     continue;
                 }
+                if (arrName === 'dispo') {
+                    const inOtherTeam = ['A1','A2','B1','B2','C1','C2','D1','D2'].some(oe => {
+                      const odb = window['DB_' + oe];
+                      return odb && Array.isArray(odb.dispo) && odb.dispo.some(d => (d.v||'').trim().toUpperCase() === uKey);
+                    });
+                    if (inOtherTeam) continue;
+                }
                 if (arrName === 'odo') {
                     // Aligner cItem.vals sur mergedWeeks
                     const cVals = new Array(mergedWeeks.length).fill(null);
@@ -1779,10 +1808,85 @@
     mergeArray("dispo", "v");
     mergeArray("activite", "v");
     mergeArray("equip", "tr");
-    mergeArray("pannes", "immat");
     mergeArray("odo", "v");
     mergeArray("cspc", "v");
     // mergeArray bl disabled
+
+    // Fusion robuste des PANNES (Clé unique par DI ou immat+date+desc, anti-écrasement multi-utilisateurs)
+    (() => {
+        const localPannes = Array.isArray(local.pannes) ? local.pannes : [];
+        const cloudPannes = Array.isArray(cloud.pannes) ? cloud.pannes : [];
+        const basePannes = Array.isArray(safeBase.pannes) ? safeBase.pannes : [];
+
+        const getPKey = (p) => {
+            if (!p) return '';
+            const diClean = (p.di || '').toString().trim().toUpperCase();
+            if (diClean && diClean !== '—' && diClean !== '-' && diClean !== 'EN ATTENTE') {
+                return 'DI|' + diClean;
+            }
+            const im = (p.immat || '').toString().trim().toUpperCase();
+            const dt = (p.date || '').toString().trim();
+            const descSub = (p.desc || '').toString().trim().slice(0, 30).toUpperCase();
+            return `FALLBACK|${im}|${dt}|${descSub}`;
+        };
+
+        const localMap = new Map();
+        localPannes.forEach(p => { const k = getPKey(p); if (k) localMap.set(k, p); });
+
+        const cloudMap = new Map();
+        cloudPannes.forEach(p => { const k = getPKey(p); if (k) cloudMap.set(k, p); });
+
+        const baseMap = new Map();
+        basePannes.forEach(p => { const k = getPKey(p); if (k) baseMap.set(k, p); });
+
+        const finalPannes = [];
+        const processedKeys = new Set();
+
+        // 1. Conserver toutes les pannes Cloud non supprimées
+        for (let cItem of cloudPannes) {
+            const key = getPKey(cItem);
+            if (!key) { finalPannes.push(cItem); continue; }
+            if (processedKeys.has(key)) continue;
+            processedKeys.add(key);
+
+            if (allDeletedPannes.has(key) || (cItem.di && allDeletedPannes.has(cItem.di.trim().toUpperCase()))) {
+                continue; // Supprimée explicitement
+            }
+
+            const lItem = localMap.get(key);
+            const bItem = baseMap.get(key);
+
+            if (lItem) {
+                const cTs = cItem._lastEditedTs || (cItem.created_at ? new Date(cItem.created_at).getTime() : 0);
+                const lTs = lItem._lastEditedTs || (lItem.created_at ? new Date(lItem.created_at).getTime() : 0);
+                let mergedItem = Object.assign({}, cItem);
+                if (lTs >= cTs) {
+                    mergedItem = Object.assign({}, cItem, lItem);
+                } else {
+                    mergedItem = Object.assign({}, lItem, cItem);
+                }
+                mergedItem._lastEditedTs = Math.max(cTs, lTs, Date.now());
+                finalPannes.push(mergedItem);
+            } else {
+                if (bItem && (allDeletedPannes.has(key) || (cItem.di && allDeletedPannes.has(cItem.di.trim().toUpperCase())))) {
+                    continue;
+                }
+                // Si la panne est sur le Cloud, on la garde TOUJOURS !
+                finalPannes.push(cItem);
+            }
+        }
+
+        // 2. Ajouter les pannes locales non présentes sur le Cloud
+        for (let [key, lItem] of localMap.entries()) {
+            if (processedKeys.has(key)) continue;
+            if (allDeletedPannes.has(key) || (lItem.di && allDeletedPannes.has(lItem.di.trim().toUpperCase()))) {
+                continue;
+            }
+            finalPannes.push(lItem);
+        }
+
+        merged.pannes = finalPannes;
+    })();
 
     // Fusion intelligente du Gasoil
     (() => {
@@ -1905,7 +2009,7 @@
     appendOnly("nc");
     appendOnly("tracabilite"); if (merged.tracabilite) merged.tracabilite = purgeTracabilite3Days(merged.tracabilite);
     for (let k in local) {
-        if (["dispo", "activite", "nc", "tracabilite", "equip", "pannes", "odo", "odo_weeks", "cspc", "bl", "deleted_trucks", "gasoil", "deleted_gasoil"].includes(k)) continue;
+        if (["dispo", "activite", "nc", "tracabilite", "equip", "pannes", "deleted_pannes", "odo", "odo_weeks", "cspc", "bl", "deleted_trucks", "gasoil", "deleted_gasoil"].includes(k)) continue;
         if (typeof local[k] !== "object") {
             if (!safeBase || safeBase[k] !== local[k]) {
                 merged[k] = local[k];
@@ -7045,6 +7149,12 @@ function restaurerDonneesInitialesDispo() {
     }
   }
 }
+window.handleTeamDrop = handleTeamDrop;
+window.handleDispoDragStart = handleDispoDragStart;
+window.handleDispoDragEnd = handleDispoDragEnd;
+window.handleTeamDragOver = handleTeamDragOver;
+window.handleTeamDragEnter = handleTeamDragEnter;
+window.handleTeamDragLeave = handleTeamDragLeave;
 window.restaurerDonneesInitialesDispo = restaurerDonneesInitialesDispo;
 
 function handleDispoDragStart(event, immat) {
@@ -7079,8 +7189,9 @@ function handleTeamDragLeave(btn) {
   btn.classList.remove('team-drop-hover');
 }
 
-function handleTeamDrop(event, destEq) {
+async function handleTeamDrop(event, destEq) {
   event.preventDefault();
+  event.stopPropagation();
   const btn = event.currentTarget || document.getElementById('btn-eq' + destEq);
   if (btn) btn.classList.remove('team-drop-hover');
 
@@ -7104,9 +7215,9 @@ function handleTeamDrop(event, destEq) {
     return;
   }
 
-  const vehIdx = srcData.dispo.findIndex(v => v.v === immat);
+  const vehIdx = srcData.dispo.findIndex(v => (v.v || '').trim().toUpperCase() === immat.trim().toUpperCase());
   if (vehIdx === -1) {
-    showToast('⚠️ Véhicule introuvable dans la liste source', true);
+    showToast('⚠️ Véhicule introuvable dans la liste source (' + srcEq + ')', true);
     return;
   }
 
@@ -7152,23 +7263,34 @@ function handleTeamDrop(event, destEq) {
   }
 
   if (confirm(confirmMsg)) {
+    const immatsNorm = immatsToTransfer.map(x => (x || '').trim().toUpperCase());
     const vehObjsToTransfer = [];
-    immatsToTransfer.forEach(imm => {
-      const idx = srcData.dispo.findIndex(v => v.v === imm);
-      if (idx !== -1) {
-        vehObjsToTransfer.push(srcData.dispo[idx]);
-        srcData.dispo.splice(idx, 1);
+
+    // 1. Extraire et supprimer définitivement de la source
+    srcData.dispo = (srcData.dispo || []).filter(v => {
+      const vUpper = (v.v || '').trim().toUpperCase();
+      if (immatsNorm.includes(vUpper)) {
+        vehObjsToTransfer.push(v);
+        return false;
+      }
+      return true;
+    });
+
+    // 2. Supprimer de TOUTES les autres équipes pour garantir l'unicité absolue
+    ['A1','A2','B1','B2','C1','C2','D1','D2'].forEach(otherEq => {
+      if (otherEq !== destEq && window['DB_' + otherEq] && Array.isArray(window['DB_' + otherEq].dispo)) {
+        window['DB_' + otherEq].dispo = window['DB_' + otherEq].dispo.filter(v => !immatsNorm.includes((v.v || '').trim().toUpperCase()));
       }
     });
 
     if (!destData.dispo) destData.dispo = [];
     
-    // NOUVEAU: Ne pas créer de doublons lors du transfert
+    // 3. Injecter dans l'équipe de destination (sans doublon)
     vehObjsToTransfer.forEach(veh => {
       if (!veh || !veh.v) return;
-      const existingIdx = destData.dispo.findIndex(v => v.v === veh.v);
+      const vUpper = (veh.v || '').trim().toUpperCase();
+      const existingIdx = destData.dispo.findIndex(v => (v.v || '').trim().toUpperCase() === vUpper);
       if (existingIdx !== -1) {
-         // Si le véhicule existe déjà dans la destination, on le met à jour
          destData.dispo[existingIdx] = veh;
       } else {
          destData.dispo.push(veh);
@@ -7205,7 +7327,7 @@ function handleTeamDrop(event, destEq) {
     transfererElementsList('pannes', p => {
       const pImmat = (p.immat || '').trim().toUpperCase();
       const pChauf = (p.chauffeur || '').trim().toUpperCase();
-      return immatsToTransfer.includes(pImmat) || (chauffeurName && pChauf === chauffeurName);
+      return immatsNorm.includes(pImmat) || (chauffeurName && pChauf === chauffeurName);
     });
 
     // 2. Non-conformités (sharik)
@@ -7217,35 +7339,35 @@ function handleTeamDrop(event, destEq) {
     transfererElementsList('gasoil', g => {
       const gVeh = (g.vehicule || '').trim().toUpperCase();
       const gChauf = (g.chauffeur || '').trim().toUpperCase();
-      return immatsToTransfer.includes(gVeh) || (chauffeurName && gChauf === chauffeurName);
+      return immatsNorm.includes(gVeh) || (chauffeurName && gChauf === chauffeurName);
     });
 
     // 4. Équipements (tr ou sharik)
     transfererElementsList('equip', e => {
       const eTr = (e.tr || '').trim().toUpperCase();
       const eSharik = (e.sharik || '').trim().toUpperCase();
-      return immatsToTransfer.includes(eTr) || (chauffeurName && eSharik === chauffeurName);
+      return immatsNorm.includes(eTr) || (chauffeurName && eSharik === chauffeurName);
     });
 
     // 5. Activité (tr ou sharik)
     transfererElementsList('activite', a => {
       const aTr = (a.tr || '').trim().toUpperCase();
       const aSharik = (a.sharik || '').trim().toUpperCase();
-      return immatsToTransfer.includes(aTr) || (chauffeurName && aSharik === chauffeurName);
+      return immatsNorm.includes(aTr) || (chauffeurName && aSharik === chauffeurName);
     });
 
     // 6. Odomètres (v ou chauffeur)
     transfererElementsList('odo', o => {
       const oVeh = (o.v || '').trim().toUpperCase();
       const oChauf = (o.chauffeur || '').trim().toUpperCase();
-      return immatsToTransfer.includes(oVeh) || (chauffeurName && oChauf === chauffeurName);
+      return immatsNorm.includes(oVeh) || (chauffeurName && oChauf === chauffeurName);
     });
 
     // 7. CSPC (v ou chauffeur)
     transfererElementsList('cspc', c => {
       const cVeh = (c.v || '').trim().toUpperCase();
       const cChauf = (c.chauffeur || '').trim().toUpperCase();
-      return immatsToTransfer.includes(cVeh) || (chauffeurName && cChauf === chauffeurName);
+      return immatsNorm.includes(cVeh) || (chauffeurName && cChauf === chauffeurName);
     });
 
     // 8. Suivi BL (chauffeur)
@@ -7263,7 +7385,7 @@ function handleTeamDrop(event, destEq) {
       if (!destData.anomaliesPointees) destData.anomaliesPointees = {};
       Object.keys(srcData.anomaliesPointees).forEach(k => {
         const kUpper = k.toUpperCase();
-        const matchesVeh = immatsToTransfer.some(imm => kUpper.includes(imm));
+        const matchesVeh = immatsNorm.some(imm => kUpper.includes(imm));
         const matchesChauf = chauffeurName && kUpper.includes(chauffeurName);
         if (matchesVeh || matchesChauf) {
           destData.anomaliesPointees[k] = srcData.anomaliesPointees[k];
@@ -7279,6 +7401,11 @@ function handleTeamDrop(event, destEq) {
       DB.dispo = srcData.dispo;
     }
 
+    const nowTs = Date.now();
+    const nowISO = new Date().toISOString();
+    const username = (sessionStorage.getItem('numiplan_username') || 'OPERATEUR').toUpperCase().trim();
+    const operator = getOperatorRole();
+
     // Logger le mouvement
     if (typeof logMouvement === 'function') {
       if (!DB.tracabilite) DB.tracabilite = [];
@@ -7289,11 +7416,10 @@ function handleTeamDrop(event, destEq) {
         String(now.getHours()).padStart(2,'0') + ':' + 
         String(now.getMinutes()).padStart(2,'0') + ':' + 
         String(now.getSeconds()).padStart(2,'0');
-      const operator = getOperatorRole();
       
       immatsToTransfer.forEach(imm => {
         DB.tracabilite.push({
-          timestamp: Date.now(),
+          timestamp: nowTs,
           date: dateStr,
           type: 'TRANSFERT_EQUIPE',
           targetType: 'TRACTEUR',
@@ -7304,9 +7430,67 @@ function handleTeamDrop(event, destEq) {
       });
     }
 
-    // Sauvegarder les deux bases
-    saveTeamDB(srcEq, srcData);
-    saveTeamDB(destEq, destData);
+    // Mise à jour synchrone en mémoire
+    srcData._localTs = nowTs;
+    srcData._last_edited_by = username;
+    srcData._last_edited_at = nowISO;
+    window['DB_' + srcEq] = cloneEquipePayload(srcData);
+
+    destData._localTs = nowTs;
+    destData._last_edited_by = username;
+    destData._last_edited_at = nowISO;
+    window['DB_' + destEq] = cloneEquipePayload(destData);
+
+    if (!window._baseCloudDB) window._baseCloudDB = {};
+    window._baseCloudDB[srcEq] = cloneEquipePayload(srcData);
+    window._baseCloudDB[destEq] = cloneEquipePayload(destData);
+
+    if (!window._lastCloudTs) window._lastCloudTs = {};
+    window._lastCloudTs[srcEq] = nowTs;
+    window._lastCloudTs[destEq] = nowTs;
+
+    if (typeof scheduleLocalStorageSave === 'function') {
+      scheduleLocalStorageSave(100);
+    }
+
+    // Annuler les timers debounce pour sauvegarder immédiatement dans Supabase
+    if (window._teamSaveTimers) {
+      clearTimeout(window._teamSaveTimers[srcEq]);
+      clearTimeout(window._teamSaveTimers[destEq]);
+    }
+
+    // Sauvegarde atomique garantie dans Supabase
+    if (window.supabase) {
+      const FILE_KEYS = ['assuranceTrFile','assuranceRmFile','assuranceTrFileType','assuranceRmFileType'];
+      const stripFiles = (arr) => (arr || []).map(item => {
+        const clean = Object.assign({}, item);
+        FILE_KEYS.forEach(k => delete clean[k]);
+        return clean;
+      });
+      const cleanSrc = Object.assign({}, window['DB_' + srcEq], {
+        dispo: stripFiles(window['DB_' + srcEq].dispo),
+        activite: stripFiles(window['DB_' + srcEq].activite),
+      });
+      const cleanDest = Object.assign({}, window['DB_' + destEq], {
+        dispo: stripFiles(window['DB_' + destEq].dispo),
+        activite: stripFiles(window['DB_' + destEq].activite),
+      });
+
+      try {
+        await Promise.all([
+          window.supabase.from('numiplan_teams').update({ payload: cleanSrc, updated_at: nowISO }).eq('team', srcEq),
+          window.supabase.from('numiplan_teams').update({ payload: cleanDest, updated_at: nowISO }).eq('team', destEq),
+          window.supabase.from('np_dispo').update({ team: destEq.charAt(0) }).in('v', immatsToTransfer)
+        ]);
+      } catch (errSupabase) {
+        console.warn('Fallback saveTeamDB suite à erreur transfert:', errSupabase);
+        saveTeamDB(srcEq, srcData);
+        saveTeamDB(destEq, destData);
+      }
+    } else {
+      saveTeamDB(srcEq, srcData);
+      saveTeamDB(destEq, destData);
+    }
 
     // Rafraîchir l'affichage
     renderDispo();
@@ -7332,6 +7516,12 @@ function handleTeamDrop(event, destEq) {
   }
 }
 
+window.handleTeamDrop = handleTeamDrop;
+window.handleDispoDragStart = handleDispoDragStart;
+window.handleDispoDragEnd = handleDispoDragEnd;
+window.handleTeamDragOver = handleTeamDragOver;
+window.handleTeamDragEnter = handleTeamDragEnter;
+window.handleTeamDragLeave = handleTeamDragLeave;
 window.restaurerDonneesInitialesDispo = restaurerDonneesInitialesDispo;
 
 function getOperatorRole() {
@@ -10621,8 +10811,23 @@ function deletePanne(idx) {
   if (!_checkActionsLibres('deletePanne')) return;
   if (!confirm('Supprimer cette panne ?')) return;
   const p = DB.pannes[idx];
-  if (p && typeof tracerAction === 'function') {
-    tracerAction('PANNES', 'SUPPRESSION_PANNE', p.immat || '—', `Suppression panne DI: ${p.di || '—'}`, window.CURRENT_EQUIPE);
+  if (p) {
+    const diClean = (p.di || '').toString().trim().toUpperCase();
+    const pKey = (diClean && diClean !== '—' && diClean !== '-') 
+      ? 'DI|' + diClean 
+      : `FALLBACK|${(p.immat||'').trim().toUpperCase()}|${(p.date||'').trim()}|${(p.desc||'').trim().slice(0,30).toUpperCase()}`;
+    
+    if (!window._deletedPannes) window._deletedPannes = [];
+    window._deletedPannes.push(pKey);
+    if (diClean) window._deletedPannes.push(diClean);
+
+    if (!DB.deleted_pannes) DB.deleted_pannes = [];
+    DB.deleted_pannes.push(pKey);
+    if (diClean) DB.deleted_pannes.push(diClean);
+
+    if (typeof tracerAction === 'function') {
+      tracerAction('PANNES', 'SUPPRESSION_PANNE', p.immat || '—', `Suppression panne DI: ${p.di || '—'}`, window.CURRENT_EQUIPE);
+    }
   }
   DB.pannes.splice(idx,1); saveDB(); renderPannes(); showToast('✅ Supprimé');
 }
@@ -26184,7 +26389,7 @@ async function executerTransfertMultipleDispo() {
 
   // Mettre à jour le champ team dans np_dispo en 1 seule requête groupée
   if (window.supabase && selectedImmats.length > 0) {
-    window.supabase.from('np_dispo').update({ team: destEq }).in('v', selectedImmats).then(() => {}).catch(() => {});
+    window.supabase.from('np_dispo').update({ team: destEq.charAt(0) }).in('v', selectedImmats).then(() => {}).catch(() => {});
   }
 
   window._MULTI_TRANSFER_SELECTED.clear();
@@ -26298,11 +26503,22 @@ async function saveAdminChefsEquipeToSupabase() {
   try {
     showToast('⏳ Enregistrement des affectations Chefs d\'équipe...');
     if (window.supabase) {
+      const ALL_TEAMS = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'];
       for (const u of updates) {
+        // 1. Mise à jour np_users
         await window.supabase.from('np_users').update({ team: u.team }).eq('login', u.login);
         if (window._SUPABASE_USERS) {
           const found = window._SUPABASE_USERS.find(x => x.login && x.login.toLowerCase() === u.login.toLowerCase());
           if (found) found.team = u.team;
+        }
+        // 2. Mise à jour synchronisée de profiles (utilisée par portail.html)
+        const teamArray = (u.team === 'ALL' || u.team === '*')
+          ? ALL_TEAMS
+          : (typeof window.expandTeamLockList === 'function' ? window.expandTeamLockList(u.team) : u.team.split(/[,;\s]+/));
+        try {
+          await window.supabase.from('profiles').update({ teams: teamArray }).eq('login', u.login);
+        } catch(eProf) {
+          console.warn('Sync profiles failed for ' + u.login, eProf);
         }
       }
     }
