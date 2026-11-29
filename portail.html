@@ -669,6 +669,9 @@
         sessionStorage.removeItem('numiplan_team_lock');
       } else if (role === 'direction_only' || role === 'readonly') {
         sessionStorage.setItem('numiplan_team_lock', 'DIR');
+      } else if (teamsArr.includes('ALL') || teamsStr.toUpperCase() === 'ALL' || teamsArr.length >= 8) {
+        sessionStorage.setItem('numiplan_team_lock', 'ALL');
+        sessionStorage.setItem('numiplan_user_default_team', 'A1');
       } else {
         sessionStorage.setItem('numiplan_team_lock', teamsStr);
         sessionStorage.setItem('numiplan_user_default_team', teamsArr[0] || 'A1');
@@ -701,6 +704,8 @@
     } else if (uLock === 'DIR' || uRole === 'readonly') {
       teamPill.textContent = 'DIRECTION';
       document.getElementById('card-direction').style.display = 'flex';
+    } else if (uLock === 'ALL') {
+      teamPill.textContent = 'TOUTES ÉQUIPES';
     } else {
       teamPill.textContent = 'ÉQ. ' + uLock;
     }
