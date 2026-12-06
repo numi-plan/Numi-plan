@@ -1015,10 +1015,10 @@ async function refreshSegmentsPoiData(forceRefresh = false) {
       };
     };
 
-    // Charger les métadonnées réelles du dernier import depuis numiplan_teams (SEGMENTS_ERP)
-    const { data: segRow } = await sb.from('numiplan_teams').select('payload,updated_at').eq('team', 'SEGMENTS_ERP').maybeSingle();
-    let metaFileName = segRow?.payload?.fileName || 'EDITION__LISTE_SEGMENTS.xlsx';
-    let metaExportDate = segRow?.payload?.fileExportDate || (segRow?.updated_at ? new Date(segRow.updated_at).toLocaleDateString('fr-FR') : '16/11/2026');
+    // Charger UNIQUEMENT les métadonnées légères (sans les 3,2 Mo de segments JSON si np_segments est déjà chargé)
+    const { data: segMeta } = await sb.from('numiplan_teams').select('fileName:payload->fileName,fileExportDate:payload->fileExportDate,updated_at').eq('team', 'SEGMENTS_ERP').maybeSingle();
+    let metaFileName = segMeta?.fileName || 'EDITION__LISTE_SEGMENTS.xlsx';
+    let metaExportDate = segMeta?.fileExportDate || (segMeta?.updated_at ? new Date(segMeta.updated_at).toLocaleDateString('fr-FR') : '16/11/2026');
 
     if (allSegs.length > 0) {
       window._SEGMENTS_ERP_DATA = {
@@ -1026,18 +1026,21 @@ async function refreshSegmentsPoiData(forceRefresh = false) {
         fileExportDate: metaExportDate,
         segments: allSegs.map(normalizeSegment)
       };
-    } else if (segRow && segRow.payload && Array.isArray(segRow.payload.segments)) {
-      window._SEGMENTS_ERP_DATA = {
-        ...segRow.payload,
-        segments: segRow.payload.segments.map(normalizeSegment)
-      };
+    } else {
+      const { data: segRow } = await sb.from('numiplan_teams').select('payload,updated_at').eq('team', 'SEGMENTS_ERP').maybeSingle();
+      if (segRow && segRow.payload && Array.isArray(segRow.payload.segments)) {
+        window._SEGMENTS_ERP_DATA = {
+          ...segRow.payload,
+          segments: segRow.payload.segments.map(normalizeSegment)
+        };
+      }
     }
 
-    // 2. Charger les équipes Numiplan (A1..D2) pour les pannes, dispo, coordonnées GPS
-    const { data: teamsRows } = await sb.from('numiplan_teams').select('team, payload').in('team', ['A1','A2','B1','B2','C1','C2','D1','D2']);
+    // 2. Charger UNIQUEMENT dispo et pannes des équipes Numiplan (A1..D2) (~120 Ko au lieu de 2 Mo)
+    const { data: teamsRows } = await sb.from('numiplan_teams').select('team, dispo:payload->dispo, pannes:payload->pannes').in('team', ['A1','A2','B1','B2','C1','C2','D1','D2']);
     window.TEAMS_DATA = {};
     (teamsRows || []).forEach(r => {
-      window.TEAMS_DATA[r.team] = r.payload || {};
+      window.TEAMS_DATA[r.team] = { dispo: r.dispo || [], pannes: r.pannes || [] };
     });
 
     // 3. Charger les visites POI (np_poi_visits) et les POIs (np_pois)
