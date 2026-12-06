@@ -1578,15 +1578,15 @@ async function initSession() {
 
   loadNcData();
 
-  // Écoute en temps réel des créations dans numiplan_teams et np_nc
+  // Écoute en temps réel uniquement sur la table légère np_nc (sans écouter toute la table numiplan_teams)
   try {
+    let _ncDebounce = null;
+    const scheduleNcReload = () => {
+      if (_ncDebounce) clearTimeout(_ncDebounce);
+      _ncDebounce = setTimeout(() => { if (!document.hidden) loadNcData(); }, 3000);
+    };
     sb.channel('realtime-nc')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'numiplan_teams' }, () => {
-        loadNcData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'np_nc' }, () => {
-        loadNcData();
-      })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'np_nc' }, scheduleNcReload)
       .subscribe();
   } catch (e) {
     console.warn('Realtime channel error:', e);
