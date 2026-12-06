@@ -868,7 +868,7 @@ async function loadSharikData() {
       safeQuery(sb.from('np_weekly_imports').select('id, file_name, imported_at, payload').order('imported_at', { ascending: true })),
       safeQuery(sb.from('np_pannes').select('*').limit(1000)),
       safeQuery(sb.from('np_dispo').select('*').limit(1000)),
-      safeQuery(sb.from('numiplan_teams').select('team, payload').in('team', ['A1','A2','B1','B2','C1','C2','D1','D2'])),
+      safeQuery(sb.from('numiplan_teams').select('team, nc:payload->nc').in('team', ['A1','A2','B1','B2','C1','C2','D1','D2'])),
       safeQuery(sb.from('np_nc').select('*').limit(1000))
     ]);
 
@@ -878,9 +878,9 @@ async function loadSharikData() {
     // 3. Collecte des Non-Conformités (NC) depuis numiplan_teams & np_nc
     const rawNcs = [];
     (teamsRes.data || []).forEach(t => {
-      const p = t.payload || {};
-      if (Array.isArray(p.nc)) {
-        p.nc.forEach(nc => {
+      const ncArr = t.nc || (t.payload && t.payload.nc);
+      if (Array.isArray(ncArr)) {
+        ncArr.forEach(nc => {
           rawNcs.push({ ...nc, _team: t.team });
         });
       }
