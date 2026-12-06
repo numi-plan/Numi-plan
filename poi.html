@@ -518,14 +518,20 @@ async function initSession() {
     return;
   }
 
-  loadPoiData();
-  // Rafraîchissement automatique toutes les 60 secondes
-  setInterval(loadPoiData, 60000);
+  loadPoiData(true);
+  // Rafraîchissement automatique économe toutes les 3 minutes (uniquement si l'onglet est actif)
+  setInterval(() => {
+    if (!document.hidden) loadPoiData(false);
+  }, 180000);
 }
 
-async function loadPoiData() {
+let _cachedPoiMasterList = null;
+let _lastTeamsDispoSyncTs = 0;
+let _cachedTeamsDispoRows = [];
+
+async function loadPoiData(forceFull = true) {
   try {
-    showToast('⏳ Récupération des données POI...');
+    if (forceFull) showToast('⏳ Récupération des données POI...');
     
     const safeQuery = async (p) => {
       try {
@@ -536,21 +542,49 @@ async function loadPoiData() {
       }
     };
 
-    // Requêtes parallèles
-    const [poisRes, activeRes, histRes, dispoRes] = await Promise.all([
-      safeQuery(sb.from('np_pois').select('*').limit(2000)),
+    const needPois = forceFull || !_cachedPoiMasterList || !_cachedPoiMasterList.length;
+    const needHist = forceFull || !historyVisits.length || document.getElementById('tab-history')?.classList.contains('active');
+    const needTeamsDispo = forceFull || (Date.now() - _lastTeamsDispoSyncTs > 900000); // 15 min max
+
+    // Requêtes parallèles ultra-légères (sans jamais télécharger SEGMENTS_ERP ni les gros historiques)
+    const [poisRes, activeRes, histRes, dispoRes, teamsRes] = await Promise.all([
+      needPois ? safeQuery(sb.from('np_pois').select('id, name, lat, lng, radius, is_blacklist').limit(2000)) : Promise.resolve({ data: _cachedPoiMasterList }),
       safeQuery(sb.from('np_poi_visits').select('*').is('left_at', null).order('arrived_at', { ascending: false })),
-      safeQuery(sb.from('np_poi_visits').select('*').not('left_at', 'is', null).order('left_at', { ascending: false }).limit(500)),
-      safeQuery(sb.from('np_dispo').select('v, chauffeur, etat, team').limit(1500))
+      needHist ? safeQuery(sb.from('np_poi_visits').select('*').not('left_at', 'is', null).order('left_at', { ascending: false }).limit(200)) : Promise.resolve({ data: historyVisits }),
+      safeQuery(sb.from('np_dispo').select('v, chauffeur, etat, team').limit(1500)),
+      needTeamsDispo ? safeQuery(sb.from('numiplan_teams').select('team, dispo:payload->dispo').in('team', ['A1','A2','B1','B2','C1','C2','D1','D2'])) : Promise.resolve({ data: _cachedTeamsDispoRows })
     ]);
 
-    poisList = poisRes.data || [];
+    if (needPois) _cachedPoiMasterList = poisRes.data || [];
+    if (needTeamsDispo) {
+      _cachedTeamsDispoRows = teamsRes.data || [];
+      _lastTeamsDispoSyncTs = Date.now();
+    }
+
+    poisList = _cachedPoiMasterList || [];
     activeVisits = activeRes.data || [];
     historyVisits = histRes.data || [];
     
     const dispoMap = {};
     (dispoRes.data || []).forEach(d => {
-      if (d.v) dispoMap[d.v.trim().toUpperCase()] = d;
+      if (d.v) dispoMap[d.v.trim().toUpperCase()] = { ...d };
+    });
+
+    // Synchronisation légère avec uniquement la clé `dispo` de numiplan_teams (A1..D2 uniquement)
+    const teamsData = (_cachedTeamsDispoRows || []).slice();
+    teamsData.forEach(t => {
+      const teamName = t.team || '';
+      const dispoList = Array.isArray(t.dispo) ? t.dispo : [];
+      dispoList.forEach(item => {
+        const mat = (item.v || '').trim().toUpperCase();
+        if (!mat) return;
+        if (!dispoMap[mat]) {
+          dispoMap[mat] = { v: mat };
+        }
+        if (item.chauffeur) dispoMap[mat].chauffeur = item.chauffeur;
+        if (item.etat) dispoMap[mat].etat = item.etat;
+        if (teamName) dispoMap[mat].team = teamName[0];
+      });
     });
 
     // Compléter les visites actives avec chauffeur, durée et agence
