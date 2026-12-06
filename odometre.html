@@ -542,7 +542,8 @@
   let allOdoList = [];
   let allWeeks = [];
   let filterOnlyAnomalies = false;
-  let racLookup = {};
+  let allSegmentsKmList = [];
+  let segmentsDateRange = { min: '', max: '' };
   let pannesByPlate = {};
 
     function showToast(msg, isError = false) {
@@ -578,20 +579,42 @@
       try {
         showToast('⏳ Récupération des relevés odométriques...');
 
-        const [teamsRes, racRes] = await Promise.all([
-          sb.from('numiplan_teams').select('team, dispo:payload->dispo, odo:payload->odo, odo_weeks:payload->odo_weeks, pannes:payload->pannes').in('team', ['A1','A2','B1','B2','C1','C2','D1','D2']),
-          sb.from('np_weekly_rac').select('*').limit(500)
+        // Charger les équipes + la colonne KM EXPLOITATION depuis Voyages & Segments (np_segments_erp)
+        const fetchAllSegmentsKm = async () => {
+          let segs = [];
+          let from = 0;
+          while (true) {
+            const { data, error } = await sb.from('np_segments_erp').select('tracteur, date, km_expl').range(from, from + 999);
+            if (error || !data || data.length === 0) break;
+            segs = segs.concat(data);
+            if (data.length < 1000) break;
+            from += 1000;
+          }
+          return segs;
+        };
+
+        const [teamsRes, segRows] = await Promise.all([
+          sb.from('numiplan_teams').select('team, dispo:payload->dispo, odo:payload->odo, odo_weeks:payload->odo_weeks, pannes:payload->pannes').in('team', ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2']),
+          fetchAllSegmentsKm()
         ]);
 
-        racLookup = {};
-        (racRes.data || []).forEach(r => {
-          if (r.plate) {
-            const norm = String(r.plate).replace(/[^A-Z0-9]/gi, '').toUpperCase();
-            racLookup[norm] = r;
+        const normPlate = s => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+        allSegmentsKmList = [];
+        let minSegDate = '', maxSegDate = '';
+        (segRows || []).forEach(s => {
+          const pNorm = normPlate(s.tracteur);
+          const km = Number(s.km_expl || 0);
+          const dt = String(s.date || '').substring(0, 10);
+          if (dt) {
+            if (!minSegDate || dt < minSegDate) minSegDate = dt;
+            if (!maxSegDate || dt > maxSegDate) maxSegDate = dt;
+          }
+          if (pNorm && km > 0) {
+            allSegmentsKmList.push({ plate: pNorm, plateNoZero: pNorm.replace(/^0+/, ''), date: dt, km });
           }
         });
+        segmentsDateRange = { min: minSegDate, max: maxSegDate };
 
-        const normPlate = s => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
         teamsData = {};
         pannesByPlate = {};
         const weeksSet = new Set();
@@ -649,7 +672,7 @@
         // Construire la liste Odomètre comme REFLET EXACT de la Disponibilité (1 ligne unique par camion actif, dans sa vraie équipe)
         const rows = [];
         const seenPlates = new Set();
-        ['A1','A2','B1','B2','C1','C2','D1','D2'].forEach(eq => {
+        ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'].forEach(eq => {
           const p = teamsData[eq];
           if (!p || !Array.isArray(p.dispo)) return;
           p.dispo.forEach(d => {
@@ -668,195 +691,217 @@
 
         allOdoList = rows;
 
-    populateWeekFilters();
-    renderOdoTable();
-    showToast('✅ Odomètres à jour');
+        populateWeekFilters();
+        renderOdoTable();
+        showToast('✅ Odomètres à jour');
 
-    } catch (err) {
-    console.error('Erreur loadOdoData:', err);
-    showToast('Erreur: ' + err.message, true);
-    }
+      } catch (err) {
+        console.error('Erreur loadOdoData:', err);
+        showToast('Erreur: ' + err.message, true);
+      }
     }
 
     function populateWeekFilters() {
-    const sSel = document.getElementById('flt-week-start');
-    const eSel = document.getElementById('flt-week-end');
+      const sSel = document.getElementById('flt-week-start');
+      const eSel = document.getElementById('flt-week-end');
 
-    const opts = allWeeks.map(w => `<option value="${w}">${w}</option>`).join('');
-    sSel.innerHTML = '<option value="">Début</option>' + opts;
-    eSel.innerHTML = '<option value="">Fin</option>' + opts;
+      const opts = allWeeks.map(w => `<option value="${w}">${w}</option>`).join('');
+      sSel.innerHTML = '<option value="">Début</option>' + opts;
+      eSel.innerHTML = '<option value="">Fin</option>' + opts;
 
-    if (allWeeks.length >= 2) {
-    sSel.value = allWeeks[Math.max(0, allWeeks.length - 8)];
-    eSel.value = allWeeks[allWeeks.length - 1];
-    }
+      if (allWeeks.length >= 2) {
+        sSel.value = allWeeks[Math.max(0, allWeeks.length - 8)];
+        eSel.value = allWeeks[allWeeks.length - 1];
+      }
     }
 
     function toggleAnomalyFilter() {
-    filterOnlyAnomalies = !filterOnlyAnomalies;
-    document.getElementById('card-anomalies').classList.toggle('active', filterOnlyAnomalies);
-    renderOdoTable();
+      filterOnlyAnomalies = !filterOnlyAnomalies;
+      document.getElementById('card-anomalies').classList.toggle('active', filterOnlyAnomalies);
+      renderOdoTable();
     }
 
     function resetOdoFilters() {
-    document.getElementById('flt-team').value = 'ALL';
-    document.getElementById('flt-search').value = '';
-    filterOnlyAnomalies = false;
-    document.getElementById('card-anomalies').classList.remove('active');
-    populateWeekFilters();
-    renderOdoTable();
+      document.getElementById('flt-team').value = 'ALL';
+      document.getElementById('flt-search').value = '';
+      filterOnlyAnomalies = false;
+      document.getElementById('card-anomalies').classList.remove('active');
+      populateWeekFilters();
+      renderOdoTable();
     }
 
     function renderOdoTable() {
-    const fltTeam = document.getElementById('flt-team').value;
-    const q = document.getElementById('flt-search').value.trim().toLowerCase();
-    const wStart = document.getElementById('flt-week-start').value;
-    const wEnd = document.getElementById('flt-week-end').value;
+      const fltTeam = document.getElementById('flt-team').value;
+      const q = document.getElementById('flt-search').value.trim().toLowerCase();
+      const wStart = document.getElementById('flt-week-start').value;
+      const wEnd = document.getElementById('flt-week-end').value;
 
-    const activeWeeks = allWeeks.filter(w => {
-    if (wStart && w < wStart) return false; if (wEnd && w> wEnd) return false;
-      return true;
+      const activeWeeks = allWeeks.filter(w => {
+        if (wStart && w < wStart) return false; if (wEnd && w > wEnd) return false;
+        return true;
       });
 
       // Détection des anomalies (compteur qui recule)
       const anomalyPlates = new Set();
       allOdoList.forEach(r => {
-      const vals = (r.vals || []).map(v => parseFloat(v)).filter(v => !isNaN(v) && v > 1000);
-      for (let i = 1; i < vals.length; i++) { if (vals[i] < vals[i - 1]) { anomalyPlates.add(r.v); break; } } });
-        document.getElementById('kpi-anomalies').textContent=anomalyPlates.size; const filtered=allOdoList.filter(r=> {
+        const vals = (r.vals || []).map(v => parseFloat(v)).filter(v => !isNaN(v) && v > 1000);
+        for (let i = 1; i < vals.length; i++) { if (vals[i] < vals[i - 1]) { anomalyPlates.add(r.v); break; } }
+      });
+      document.getElementById('kpi-anomalies').textContent = anomalyPlates.size; const filtered = allOdoList.filter(r => {
         if (fltTeam !== 'ALL' && r._team !== fltTeam) return false;
         if (filterOnlyAnomalies && !anomalyPlates.has(r.v)) return false;
         if (q) {
-        const match = `${r.v} ${r.chauffeur} ${r._team}`.toLowerCase();
-        if (!match.includes(q)) return false;
+          const match = `${r.v} ${r.chauffeur} ${r._team}`.toLowerCase();
+          if (!match.includes(q)) return false;
         }
         return true;
-        });
+      });
 
-        document.getElementById('kpi-total-trucks').textContent = filtered.length;
-        document.getElementById('odo-status-badge').textContent = `${filtered.length} véhicules`;
-        document.getElementById('odo-meta').textContent = `Consolidé · ${activeWeeks.length} semaines affichées
+      document.getElementById('kpi-total-trucks').textContent = filtered.length;
+      document.getElementById('odo-status-badge').textContent = `${filtered.length} véhicules`;
+      document.getElementById('odo-meta').textContent = `Consolidé · ${activeWeeks.length} semaines affichées
         (${activeWeeks[0] || '—'} à ${activeWeeks[activeWeeks.length - 1] || '—'})`;
 
-        // Calcul des métriques globales selon la formule exacte de Numiplan
-        let totalKm = 0;
-        let totalFact = 0;
-        let totalOdo = 0;
+        // Calcul des KM Facturés depuis la colonne "KM Exploitation" de Voyages & Segments (filtré sur la période)
+        const isLatestWeek = !wEnd || (allWeeks.length > 0 && wEnd === allWeeks[allWeeks.length - 1]);
+        const kmExplByPlate = {};
+        const kmExplByPlateNoZero = {};
+        allSegmentsKmList.forEach(seg => {
+          if (wStart && seg.date && seg.date < wStart) return;
+          if (wEnd && !isLatestWeek && seg.date && seg.date > wEnd) return;
+          kmExplByPlate[seg.plate] = (kmExplByPlate[seg.plate] || 0) + seg.km;
+          if (seg.plateNoZero) {
+            kmExplByPlateNoZero[seg.plateNoZero] = (kmExplByPlateNoZero[seg.plateNoZero] || 0) + seg.km;
+          }
+        });
+        const getKmFacture = (plateStr) => {
+          const n = String(plateStr || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+          if (!n) return 0;
+          if (kmExplByPlate[n] !== undefined) return kmExplByPlate[n];
+          const noZ = n.replace(/^0+/, '');
+          return (noZ && kmExplByPlateNoZero[noZ] !== undefined) ? kmExplByPlateNoZero[noZ] : 0;
+        };
 
-        filtered.forEach(r => {
+      // Calcul des métriques globales selon la formule exacte de Numiplan
+      let totalKm = 0;
+      let totalFact = 0;
+      let totalOdo = 0;
+
+      filtered.forEach(r => {
         const vals = (r.vals || []);
         const validVals = activeWeeks.map(w => {
-        const idx = allWeeks.indexOf(w);
-        return idx >= 0 ? parseFloat(vals[idx]) : NaN;
+          const idx = allWeeks.indexOf(w);
+          return idx >= 0 ? parseFloat(vals[idx]) : NaN;
         }).filter(v => !isNaN(v) && v > 1000);
 
         let deltaVal = 0;
         if (validVals.length >= 2) {
         const d = validVals[validVals.length - 1] - validVals[0];
-        if (d > 0 && d <= 50000) { totalKm +=d; deltaVal=d; } } const norm=String(r.v || '' ).replace(/[^A-Z0-9]/gi, ''
-          ).toUpperCase(); const racRow=racLookup[norm]; const kmFact=racRow ? Number(racRow.facture || 0) : 0; if
-          (deltaVal> 0 && kmFact > 0) {
+        if (d > 0 && d <= 50000) { totalKm +=d; deltaVal=d; } }
+          const kmFact = getKmFacture(r.v);
+          if (deltaVal > 0 && kmFact > 0) {
           totalFact += kmFact;
           totalOdo += deltaVal;
-          }
-          });
+        }
+      });
 
           const tabRac = totalOdo > 0 ? (totalFact / totalOdo) * 100 : 0;
           document.getElementById('kpi-total-km').textContent = Math.round(totalKm).toLocaleString('fr-FR') + ' km';
           document.getElementById('kpi-rac-global').textContent = tabRac > 0 ? tabRac.toFixed(1) + ' %' : '—';
-          document.getElementById('kpi-rac-sub').textContent = `KM Facturés :
-          ${Math.round(totalFact).toLocaleString('fr-FR')} km`;
+          const segRangeLabel = segmentsDateRange.min ? ` · Segments ${segmentsDateRange.min} → ${segmentsDateRange.max}` : '';
+          document.getElementById('kpi-rac-sub').textContent = `KM Exploitation : ${Math.round(totalFact).toLocaleString('fr-FR')} km${segRangeLabel}`;
 
-          // Header
-          const headTr = document.getElementById('odo-thead-tr');
-          const weekThs = activeWeeks.map(w => `<th style="text-align:right;font-size:10px">${w}</th>`).join('');
-          headTr.innerHTML = `
+      // Header
+      const headTr = document.getElementById('odo-thead-tr');
+      const weekThs = activeWeeks.map(w => `<th style="text-align:right;font-size:10px">${w}</th>`).join('');
+      headTr.innerHTML = `
           <th>Véhicule</th>
           <th>Chauffeur</th>
           <th>Équipe</th>
           ${weekThs}
           <th style="text-align:right">KM Parcourus</th>
-          <th style="text-align:right">KM Facturé</th>
+          <th style="text-align:right" title="Issu de la colonne KM Exploitation (Voyages & Segments)">KM Facturé (Expl.)</th>
           <th style="text-align:center">Roulage à Charge</th>
           <th style="text-align:center">🔧 Pannes</th>
           <th>Dernière Panne</th>
           <th style="text-align:center">Action</th>
           `;
 
-          // Body
-          const tbody = document.getElementById('odo-tbody');
-          if (!filtered.length) {
-          tbody.innerHTML = `<tr>
+      // Body
+      const tbody = document.getElementById('odo-tbody');
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr>
             <td colspan="${activeWeeks.length + 8}" style="text-align:center;padding:40px;color:var(--txt-muted)">Aucun
               véhicule correspondant aux filtres.</td>
           </tr>`;
-          return;
-          }
+        return;
+      }
 
-          tbody.innerHTML = filtered.map(r => {
-          const vals = (r.vals || []);
-          let firstVal = null, lastVal = null;
-          let delta = 0;
+      tbody.innerHTML = filtered.map(r => {
+        const vals = (r.vals || []);
+        let firstVal = null, lastVal = null;
+        let delta = 0;
 
-          const weekTds = activeWeeks.map(w => {
+        const weekTds = activeWeeks.map(w => {
           const idx = allWeeks.indexOf(w);
           const val = (idx >= 0 && vals[idx] != null) ? parseFloat(vals[idx]) : NaN;
           if (!isNaN(val) && val > 1000) {
-          if (firstVal === null) firstVal = val;
-          lastVal = val;
-          return `<td style="text-align:right;font-family:'JetBrains Mono',monospace">
+            if (firstVal === null) firstVal = val;
+            lastVal = val;
+            return `<td style="text-align:right;font-family:'JetBrains Mono',monospace">
             ${Math.round(val).toLocaleString('fr-FR')}</td>`;
           }
           return `<td style="text-align:right;color:var(--txt-dim)">—</td>`;
-          }).join('');
+        }).join('');
 
-          if (firstVal !== null && lastVal !== null && lastVal >= firstVal) {
+        if (firstVal !== null && lastVal !== null && lastVal >= firstVal) {
           delta = lastVal - firstVal;
-          }
+        }
 
           const norm = String(r.v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
-          const racRow = racLookup[norm];
-          const kmFact = racRow ? Number(racRow.facture || 0) : 0;
-          const racPct = delta > 0 && kmFact > 0 ? (kmFact / delta) * 100 : (racRow ? Number(racRow.rac_pct || 0) : 0);
+          const kmFact = getKmFacture(r.v);
+          const racPct = (delta > 0 && kmFact > 0) ? (kmFact / delta) * 100 : 0;
 
-          let racBadge = '<span style="color:var(--txt3)">—</span>';
-          if (racPct > 0) {
-          if (racPct < 40) { racBadge=`<span
+        let racBadge = '<span style="color:var(--txt3)">—</span>';
+        if (racPct > 0) {
+          if (racPct < 40) {
+            racBadge = `<span
             style="color:#f87171;font-weight:800;background:rgba(239,68,68,0.15);border:1px solid #ef4444;padding:2px 7px;border-radius:4px"
             title="🚨 Focus absolu (< 40%)">🚨 ${racPct.toFixed(1)}%</span>`;
-            } else if (racPct < 50) { racBadge=`<span
+          } else if (racPct < 50) {
+            racBadge = `<span
               style="color:#fbbf24;font-weight:800;background:rgba(245,158,11,0.15);border:1px solid #f59e0b;padding:2px 7px;border-radius:4px"
               title="🔍 À surveiller (< 50%)">🔍 ${racPct.toFixed(1)}%</span>`;
-              } else {
-              racBadge = `<span
+          } else {
+            racBadge = `<span
                 style="color:#34d399;font-weight:800;background:rgba(16,185,129,0.15);border:1px solid #10b981;padding:2px 7px;border-radius:4px">🟢
                 ${racPct.toFixed(1)}%</span>`;
-              }
-              }
+          }
+        }
 
-              const pannes = pannesByPlate[norm] || [];
-              const pCount = pannes.length;
-              let lastPanneDate = '—';
-              if (pCount > 0) {
-              const dates = pannes.map(p => p.date).filter(Boolean).sort();
-              lastPanneDate = dates[dates.length - 1] || '—';
-              }
+        const pannes = pannesByPlate[norm] || [];
+        const pCount = pannes.length;
+        let lastPanneDate = '—';
+        if (pCount > 0) {
+          const dates = pannes.map(p => p.date).filter(Boolean).sort();
+          lastPanneDate = dates[dates.length - 1] || '—';
+        }
 
-              const isAnomaly = anomalyPlates.has(r.v);
+        const isAnomaly = anomalyPlates.has(r.v);
 
-              return `
+        return `
               <tr style="${isAnomaly ? 'background:rgba(239,68,68,0.08);border-left:4px solid #ef4444' : ''}">
                 <td style="font-family:'JetBrains Mono',monospace;font-weight:700;color:#38bdf8">${r.v} ${isAnomaly ?
-                  '<span title="Compteur en régression">⚠️</span>' : ''}</td>
+            '<span title="Compteur en régression">⚠️</span>' : ''}</td>
                 <td>${r.chauffeur || '—'}</td>
                 <td><span
                     style="background:rgba(56,189,248,0.18);color:#38bdf8;padding:2px 6px;border-radius:4px;font-weight:700;font-size:11px">Éq.
                     ${r._team}</span></td>
                 ${weekTds}
                 <td style="text-align:right;font-weight:700;color:${delta > 0 ? '#34d399' : 'var(--txt)'}">${delta > 0 ?
-                  '+' + Math.round(delta).toLocaleString('fr-FR') : '—'}</td>
+            '+' + Math.round(delta).toLocaleString('fr-FR') : '—'}</td>
                 <td style="text-align:right;color:#38bdf8;font-weight:700">${kmFact > 0 ?
-                  Math.round(kmFact).toLocaleString('fr-FR') : '—'}</td>
+            Math.round(kmFact).toLocaleString('fr-FR') : '—'}</td>
                 <td style="text-align:center">${racBadge}</td>
                 <td style="text-align:center"><span
                     style="color:${pCount >= 3 ? '#f87171' : pCount > 0 ? '#fbbf24' : 'var(--txt3)'};font-weight:800">${pCount}</span>
@@ -870,93 +915,97 @@
                 </td>
               </tr>
               `;
-              }).join('');
-              }
+      }).join('');
+    }
 
-              async function saveOdoEntry() {
-              const v = document.getElementById('form-v').value.trim();
-              const chauffeur = document.getElementById('form-chauffeur').value.trim();
-              const team = document.getElementById('form-team').value;
-              const km = parseFloat(document.getElementById('form-km').value);
-              const dtStr = document.getElementById('form-date').value;
+    async function saveOdoEntry() {
+      const v = document.getElementById('form-v').value.trim();
+      const chauffeur = document.getElementById('form-chauffeur').value.trim();
+      const team = document.getElementById('form-team').value;
+      const km = parseFloat(document.getElementById('form-km').value);
+      const dtStr = document.getElementById('form-date').value;
 
-              if (!v || isNaN(km) || !dtStr) {
-              showToast('⚠️ Remplissez l\'immatriculation, le km et la date.', true);
-              return;
-              }
+      if (!v || isNaN(km) || !dtStr) {
+        showToast('⚠️ Remplissez l\'immatriculation, le km et la date.', true);
+        return;
+      }
 
-              try {
-              showToast('💾 Enregistrement du relevé...');
+      try {
+        showToast('💾 Enregistrement du relevé...');
 
-              // Charger le payload complet frais de l'équipe concernée uniquement au moment d'enregistrer
-              const { data: freshRow, error: fetchErr } = await sb.from('numiplan_teams').select('payload').eq('team',
-              team).maybeSingle();
-              if (fetchErr) throw fetchErr;
-              const payload = (freshRow && freshRow.payload) ? freshRow.payload : { odo: [], odo_weeks: [] };
-              let weeks = payload.odo_weeks || [];
-              let odoList = payload.odo || [];
+        // Charger le payload complet frais de l'équipe concernée uniquement au moment d'enregistrer
+        const { data: freshRow, error: fetchErr } = await sb.from('numiplan_teams').select('payload').eq('team',
+          team).maybeSingle();
+        if (fetchErr) throw fetchErr;
+        const payload = (freshRow && freshRow.payload) ? freshRow.payload : { odo: [], odo_weeks: [] };
+        let weeks = payload.odo_weeks || [];
+        let odoList = payload.odo || [];
 
-              if (!weeks.includes(dtStr)) {
-              weeks.push(dtStr);
-              weeks.sort();
-              }
-              const weekIdx = weeks.indexOf(dtStr);
+        if (!weeks.includes(dtStr)) {
+          weeks.push(dtStr);
+          weeks.sort();
+        }
+        const weekIdx = weeks.indexOf(dtStr);
 
-              let found = odoList.find(x => String(x.v || '').trim().toUpperCase() === v.toUpperCase());
-              if (!found) {
-              found = { v, chauffeur, vals: [] };
-              odoList.push(found);
-              }
-              while (found.vals.length < weeks.length) found.vals.push(null); found.vals[weekIdx]=km; if (chauffeur)
-                found.chauffeur=chauffeur; payload.odo_weeks=weeks; payload.odo=odoList; const { error }=await
-                sb.from('numiplan_teams').upsert({ team, payload, updated_at: new Date().toISOString() }, {
-                onConflict: 'team' }); if (error) throw error; showToast('✅ Relevé KM enregistré avec succès !');
-                closeOdoModal(); loadOdoData(); } catch (err) { console.error('Erreur save Odo:', err);
-                showToast('Erreur: ' + err.message, true);
+        let found = odoList.find(x => String(x.v || '').trim().toUpperCase() === v.toUpperCase());
+        if (!found) {
+          found = { v, chauffeur, vals: [] };
+          odoList.push(found);
+        }
+        while (found.vals.length < weeks.length) found.vals.push(null); found.vals[weekIdx] = km; if (chauffeur)
+          found.chauffeur = chauffeur; payload.odo_weeks = weeks; payload.odo = odoList; const { error } = await
+            sb.from('numiplan_teams').upsert({ team, payload, updated_at: new Date().toISOString() }, {
+              onConflict: 'team'
+            }); if (error) throw error; showToast('✅ Relevé KM enregistré avec succès !');
+        closeOdoModal(); loadOdoData();
+      } catch (err) {
+        console.error('Erreur save Odo:', err);
+        showToast('Erreur: ' + err.message, true);
       }
     }
 
     function exportOdoExcel() {
       if (!allOdoList.length) {
-        showToast(' ⚠️ Aucun relevé à exporter.', true); return; } const wb=XLSX.utils.book_new(); const
-                exportData=allOdoList.map(r=> {
-                const row = {
-                'Véhicule': r.v,
-                'Chauffeur': r.chauffeur,
-                'Équipe': r._team
-                };
-                (allWeeks || []).forEach((w, i) => {
-                row[w] = r.vals && r.vals[i] != null ? r.vals[i] : '';
-                });
-                return row;
-                });
+        showToast(' ⚠️ Aucun relevé à exporter.', true); return;
+      } const wb = XLSX.utils.book_new(); const
+        exportData = allOdoList.map(r => {
+          const row = {
+            'Véhicule': r.v,
+            'Chauffeur': r.chauffeur,
+            'Équipe': r._team
+          };
+          (allWeeks || []).forEach((w, i) => {
+            row[w] = r.vals && r.vals[i] != null ? r.vals[i] : '';
+          });
+          return row;
+        });
 
-                const ws = XLSX.utils.json_to_sheet(exportData);
-                XLSX.utils.book_append_sheet(wb, ws, 'Odometre');
-                XLSX.writeFile(wb, `Odometre_Releves_${new Date().toISOString().split('T')[0]}.xlsx`);
-                showToast('✅ Export Excel téléchargé');
-                }
+      const ws = XLSX.utils.json_to_sheet(exportData);
+      XLSX.utils.book_append_sheet(wb, ws, 'Odometre');
+      XLSX.writeFile(wb, `Odometre_Releves_${new Date().toISOString().split('T')[0]}.xlsx`);
+      showToast('✅ Export Excel téléchargé');
+    }
 
-                async function initSession() {
-                const user = sessionStorage.getItem('numiplan_username') || 'utilisateur';
-                const role = sessionStorage.getItem('numiplan_user_role') || 'admin';
-                const teamLock = sessionStorage.getItem('numiplan_team_lock') || '';
+    async function initSession() {
+      const user = sessionStorage.getItem('numiplan_username') || 'utilisateur';
+      const role = sessionStorage.getItem('numiplan_user_role') || 'admin';
+      const teamLock = sessionStorage.getItem('numiplan_team_lock') || '';
 
-                document.getElementById('u-name').textContent = user.toUpperCase();
-                document.getElementById('u-role').textContent = teamLock || role.toUpperCase();
+      document.getElementById('u-name').textContent = user.toUpperCase();
+      document.getElementById('u-role').textContent = teamLock || role.toUpperCase();
 
-                const { data: { session } } = await sb.auth.getSession();
-                if (!session) {
-                window.location.href = 'portail.html';
-                return;
-                }
+      const { data: { session } } = await sb.auth.getSession();
+      if (!session) {
+        window.location.href = 'portail.html';
+        return;
+      }
 
-                document.getElementById('form-date').value = new Date().toISOString().split('T')[0];
-                loadOdoData();
-                }
+      document.getElementById('form-date').value = new Date().toISOString().split('T')[0];
+      loadOdoData();
+    }
 
-                window.addEventListener('DOMContentLoaded', initSession);
-                </script>
+    window.addEventListener('DOMContentLoaded', initSession);
+  </script>
 </body>
 
 </html>
