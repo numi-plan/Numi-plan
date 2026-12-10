@@ -1,762 +1,882 @@
 <!DOCTYPE html>
 <html lang="fr">
+
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>NUMIPLAN — Suivi POI & Temps d'Attente</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NUMIPLAN — Suivi POI & Temps d'Attente</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap"
+    rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 
-<style>
-  :root {
-    --bg-dark: #070b13;
-    --bg-card: #0d1527;
-    --bg-card-hover: #121c33;
-    --border: #1e293b;
-    --border-hover: #334155;
-    --primary: #38bdf8;
-    --accent-blue: #0284c7;
-    --accent-orange: #f59e0b;
-    --accent-red: #ef4444;
-    --accent-green: #10b981;
-    --txt-main: #f8fafc;
-    --txt-muted: #94a3b8;
-    --txt-dim: #64748b;
-  }
+  <style>
+    :root {
+      --bg-dark: #070b13;
+      --bg-card: #0d1527;
+      --bg-card-hover: #121c33;
+      --border: #1e293b;
+      --border-hover: #334155;
+      --primary: #38bdf8;
+      --accent-blue: #0284c7;
+      --accent-orange: #f59e0b;
+      --accent-red: #ef4444;
+      --accent-green: #10b981;
+      --txt-main: #f8fafc;
+      --txt-muted: #94a3b8;
+      --txt-dim: #64748b;
+    }
 
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background-color: var(--bg-dark);
-    font-family: 'Inter', -apple-system, sans-serif;
-    color: var(--txt-main);
-    min-height: 100vh;
-    display: flex;
-    flex-direction: column;
-  }
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
 
-  header {
-    height: 70px;
-    border-bottom: 1px solid var(--border);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 0 28px;
-    background: rgba(13, 21, 39, 0.85);
-    backdrop-filter: blur(16px);
-    position: sticky;
-    top: 0;
-    z-index: 100;
-  }
-  .brand-wrap {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    text-decoration: none;
-  }
-  .brand-logo {
-    width: 40px;
-    height: 40px;
-    background: linear-gradient(135deg, #0284c7, #38bdf8);
-    border-radius: 10px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 20px;
-    color: #fff;
-    box-shadow: 0 4px 15px rgba(56, 189, 248, 0.35);
-  }
-  .brand-title {
-    font-size: 17px;
-    font-weight: 800;
-    color: #fff;
-  }
-  .brand-sub {
-    font-size: 11px;
-    color: var(--txt-muted);
-  }
+    body {
+      background-color: var(--bg-dark);
+      font-family: 'Inter', -apple-system, sans-serif;
+      color: var(--txt-main);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
 
-  .nav-actions {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .btn-nav {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    color: var(--txt-main);
-    padding: 8px 14px;
-    border-radius: 8px;
-    font-size: 12px;
-    font-weight: 600;
-    text-decoration: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    transition: all 0.2s;
-  }
-  .btn-nav:hover {
-    border-color: var(--primary);
-    color: var(--primary);
-    transform: translateY(-1px);
-  }
+    header {
+      height: 70px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 28px;
+      background: rgba(13, 21, 39, 0.85);
+      backdrop-filter: blur(16px);
+      position: sticky;
+      top: 0;
+      z-index: 100;
+    }
 
-  .user-pill {
-    background: rgba(15, 23, 42, 0.8);
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    padding: 5px 14px;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 12px;
-  }
-  .status-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--accent-green);
-    box-shadow: 0 0 8px var(--accent-green);
-  }
-  .team-badge {
-    background: rgba(56, 189, 248, 0.15);
-    color: var(--primary);
-    border: 1px solid rgba(56, 189, 248, 0.3);
-    padding: 2px 7px;
-    border-radius: 5px;
-    font-size: 11px;
-    font-weight: 700;
-  }
+    .brand-wrap {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      text-decoration: none;
+    }
 
-  main {
-    flex: 1;
-    max-width: 1560px;
-    width: 100%;
-    margin: 0 auto;
-    padding: 24px 28px;
-  }
+    .brand-logo {
+      width: 40px;
+      height: 40px;
+      background: linear-gradient(135deg, #0284c7, #38bdf8);
+      border-radius: 10px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      color: #fff;
+      box-shadow: 0 4px 15px rgba(56, 189, 248, 0.35);
+    }
 
-  .banner-header {
-    background: linear-gradient(135deg, rgba(2, 132, 199, 0.12), rgba(13, 21, 39, 0.8));
-    border: 1px solid rgba(56, 189, 248, 0.25);
-    border-radius: 16px;
-    padding: 20px 24px;
-    margin-bottom: 24px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 16px;
-  }
-  .banner-info h2 {
-    font-size: 20px;
-    font-weight: 800;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-  .status-badge {
-    font-size: 11px;
-    font-weight: 700;
-    padding: 3px 10px;
-    border-radius: 999px;
-    background: rgba(56, 189, 248, 0.15);
-    color: var(--primary);
-    border: 1px solid rgba(56, 189, 248, 0.3);
-  }
+    .brand-title {
+      font-size: 17px;
+      font-weight: 800;
+      color: #fff;
+    }
 
-  /* KPIS */
-  .kpi-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-    gap: 16px;
-    margin-bottom: 24px;
-  }
-  .kpi-card {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    padding: 18px;
-    cursor: pointer;
-    transition: all 0.2s;
-  }
-  .kpi-card:hover, .kpi-card.active {
-    transform: translateY(-2px);
-    border-color: var(--primary);
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
-  }
-  .kpi-title {
-    font-size: 11px;
-    font-weight: 700;
-    color: var(--txt-muted);
-    text-transform: uppercase;
-  }
-  .kpi-value {
-    font-size: 32px;
-    font-weight: 900;
-    margin: 8px 0 4px;
-    font-family: 'JetBrains Mono', monospace;
-  }
-  .kpi-sub {
-    font-size: 11px;
-    color: var(--txt-dim);
-  }
+    .brand-sub {
+      font-size: 11px;
+      color: var(--txt-muted);
+    }
 
-  /* SECTION TITLE */
-  .section-title {
-    font-size: 15px;
-    font-weight: 800;
-    color: #fff;
-    margin: 28px 0 14px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
 
-  /* TABLE */
-  .table-container {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 14px;
-    overflow: hidden;
-    margin-bottom: 24px;
-  }
-  table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 12px;
-    text-align: left;
-  }
-  thead {
-    position: sticky;
-    top: 0;
-    background: #0f182c;
-    z-index: 10;
-  }
-  th {
-    padding: 12px 14px;
-    font-weight: 700;
-    color: var(--txt-muted);
-    border-bottom: 1px solid var(--border);
-    font-size: 11px;
-    text-transform: uppercase;
-  }
-  td {
-    padding: 10px 14px;
-    border-bottom: 1px solid rgba(30, 41, 59, 0.7);
-    color: var(--txt-main);
-  }
-  tbody tr:hover {
-    background: var(--bg-card-hover);
-  }
+    .btn-nav {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--txt-main);
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      transition: all 0.2s;
+    }
 
-  .pulse-red {
-    animation: pulse-red-anim 1.5s infinite;
-  }
-  @keyframes pulse-red-anim {
-    0% { opacity: 1; }
-    50% { opacity: 0.5; }
-    100% { opacity: 1; }
-  }
+    .btn-nav:hover {
+      border-color: var(--primary);
+      color: var(--primary);
+      transform: translateY(-1px);
+    }
 
-  .input-control {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    color: #fff;
-    padding: 8px 12px;
-    border-radius: 8px;
-    font-size: 12px;
-    outline: none;
-  }
-  .input-control:focus {
-    border-color: var(--primary);
-  }
+    .user-pill {
+      background: rgba(15, 23, 42, 0.8);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 5px 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+    }
 
-  /* BADGES AGENCE */
-  .badge-agency {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px 8px;
-    border-radius: 6px;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.3px;
-    white-space: nowrap;
-  }
-  .agency-a { background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); }
-  .agency-b { background: rgba(245, 158, 11, 0.15); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35); }
-  .agency-c { background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.35); }
-  .agency-d { background: rgba(168, 85, 247, 0.15); color: #a855f7; border: 1px solid rgba(168, 85, 247, 0.35); }
-  .agency-other { background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.35); }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent-green);
+      box-shadow: 0 0 8px var(--accent-green);
+    }
 
-  .filter-bar-active {
-    display: flex;
-    gap: 12px;
-    margin-bottom: 14px;
-    flex-wrap: wrap;
-    align-items: center;
-    background: var(--bg-card);
-    padding: 12px 16px;
-    border-radius: 12px;
-    border: 1px solid var(--border);
-  }
+    .team-badge {
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--primary);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      padding: 2px 7px;
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 700;
+    }
 
-  #toast {
-    position: fixed;
-    bottom: 24px;
-    right: 24px;
-    background: #1e293b;
-    border: 1px solid var(--border);
-    padding: 12px 20px;
-    border-radius: 10px;
-    font-size: 13px;
-    font-weight: 600;
-    display: none;
-    box-shadow: 0 10px 30px rgba(0,0,0,0.5);
-    z-index: 1000;
-  }
-</style>
+    main {
+      flex: 1;
+      max-width: 1560px;
+      width: 100%;
+      margin: 0 auto;
+      padding: 24px 28px;
+    }
+
+    .banner-header {
+      background: linear-gradient(135deg, rgba(2, 132, 199, 0.12), rgba(13, 21, 39, 0.8));
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      border-radius: 16px;
+      padding: 20px 24px;
+      margin-bottom: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+
+    .banner-info h2 {
+      font-size: 20px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .status-badge {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--primary);
+      border: 1px solid rgba(56, 189, 248, 0.3);
+    }
+
+    /* KPIS */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+
+    .kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+
+    .kpi-card:hover,
+    .kpi-card.active {
+      transform: translateY(-2px);
+      border-color: var(--primary);
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.4);
+    }
+
+    .kpi-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--txt-muted);
+      text-transform: uppercase;
+    }
+
+    .kpi-value {
+      font-size: 32px;
+      font-weight: 900;
+      margin: 8px 0 4px;
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    .kpi-sub {
+      font-size: 11px;
+      color: var(--txt-dim);
+    }
+
+    /* SECTION TITLE */
+    .section-title {
+      font-size: 15px;
+      font-weight: 800;
+      color: #fff;
+      margin: 28px 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* TABLE */
+    .table-container {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      margin-bottom: 24px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      text-align: left;
+    }
+
+    thead {
+      position: sticky;
+      top: 0;
+      background: #0f182c;
+      z-index: 10;
+    }
+
+    th {
+      padding: 12px 14px;
+      font-weight: 700;
+      color: var(--txt-muted);
+      border-bottom: 1px solid var(--border);
+      font-size: 11px;
+      text-transform: uppercase;
+    }
+
+    td {
+      padding: 10px 14px;
+      border-bottom: 1px solid rgba(30, 41, 59, 0.7);
+      color: var(--txt-main);
+    }
+
+    tbody tr:hover {
+      background: var(--bg-card-hover);
+    }
+
+    .pulse-red {
+      animation: pulse-red-anim 1.5s infinite;
+    }
+
+    @keyframes pulse-red-anim {
+      0% {
+        opacity: 1;
+      }
+
+      50% {
+        opacity: 0.5;
+      }
+
+      100% {
+        opacity: 1;
+      }
+    }
+
+    .input-control {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: #fff;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      outline: none;
+    }
+
+    .input-control:focus {
+      border-color: var(--primary);
+    }
+
+    /* BADGES AGENCE */
+    .badge-agency {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      white-space: nowrap;
+    }
+
+    .agency-a {
+      background: rgba(56, 189, 248, 0.15);
+      color: #38bdf8;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+
+    .agency-b {
+      background: rgba(245, 158, 11, 0.15);
+      color: #f59e0b;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+
+    .agency-c {
+      background: rgba(16, 185, 129, 0.15);
+      color: #10b981;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+
+    .agency-d {
+      background: rgba(168, 85, 247, 0.15);
+      color: #a855f7;
+      border: 1px solid rgba(168, 85, 247, 0.35);
+    }
+
+    .agency-other {
+      background: rgba(148, 163, 184, 0.15);
+      color: #94a3b8;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+    }
+
+    .filter-bar-active {
+      display: flex;
+      gap: 12px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+      align-items: center;
+      background: var(--bg-card);
+      padding: 12px 16px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+    }
+
+    #toast {
+      position: fixed;
+      bottom: 24px;
+      right: 24px;
+      background: #1e293b;
+      border: 1px solid var(--border);
+      padding: 12px 20px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      display: none;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+      z-index: 1000;
+    }
+  </style>
 </head>
+
 <body>
 
-<header>
-  <a href="portail.html" class="brand-wrap">
-    <div class="brand-logo">
-      <i class="fa-solid fa-map-location-dot"></i>
-    </div>
-    <div>
-      <div class="brand-title">NUMIPLAN POI</div>
-      <div class="brand-sub">Surveillance Temps Réel &amp; Temps d'Attente Clients</div>
-    </div>
-  </a>
-
-  <div class="nav-actions">
-    <a href="portail.html" class="btn-nav">
-      <i class="fa-solid fa-arrow-left"></i> Portail
-    </a>
-    <a href="fiche_supabase.html" class="btn-nav">
-      <i class="fa-solid fa-truck"></i> Numiplan Dispo
+  <header>
+    <a href="portail.html" class="brand-wrap">
+      <div class="brand-logo">
+        <i class="fa-solid fa-map-location-dot"></i>
+      </div>
+      <div>
+        <div class="brand-title">NUMIPLAN POI</div>
+        <div class="brand-sub">Surveillance Temps Réel &amp; Temps d'Attente Clients</div>
+      </div>
     </a>
 
-    <div class="user-pill">
-      <span class="status-dot"></span>
-      <span id="u-name" style="font-weight: 700;">Utilisateur</span>
-      <span id="u-team" class="team-badge">—</span>
-    </div>
-  </div>
-</header>
+    <div class="nav-actions">
+      <a href="portail.html" class="btn-nav">
+        <i class="fa-solid fa-arrow-left"></i> Portail
+      </a>
+      <a href="fiche_supabase.html" class="btn-nav">
+        <i class="fa-solid fa-truck"></i> Numiplan Dispo
+      </a>
 
-<main>
-  <!-- BANNER -->
-  <div class="banner-header">
-    <div class="banner-info">
-      <h2>
-        <span>Surveillance des Points d'Intérêt (POI)</span>
-        <span id="poi-status-badge" class="status-badge">Temps Réel</span>
-      </h2>
-      <div id="poi-meta" style="font-size:12px;color:var(--txt-muted);margin-top:6px">Connexion aux signaux GPS et visites en direct...</div>
+      <div class="user-pill">
+        <span class="status-dot"></span>
+        <span id="u-name" style="font-weight: 700;">Utilisateur</span>
+        <span id="u-team" class="team-badge">—</span>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- BANNER -->
+    <div class="banner-header">
+      <div class="banner-info">
+        <h2>
+          <span>Surveillance des Points d'Intérêt (POI)</span>
+          <span id="poi-status-badge" class="status-badge">Temps Réel</span>
+        </h2>
+        <div id="poi-meta" style="font-size:12px;color:var(--txt-muted);margin-top:6px">Connexion aux signaux GPS et
+          visites en direct...</div>
+      </div>
+
+      <div style="display:flex;gap:10px;align-items:center;">
+        <button onclick="loadPoiData()" class="btn-nav" style="border-color:var(--primary);color:var(--primary)">
+          <i class="fa-solid fa-arrows-rotate"></i> Actualiser
+        </button>
+      </div>
     </div>
 
-    <div style="display:flex;gap:10px;align-items:center;">
-      <button onclick="loadPoiData()" class="btn-nav" style="border-color:var(--primary);color:var(--primary)">
-        <i class="fa-solid fa-arrows-rotate"></i> Actualiser
+    <!-- KPIS -->
+    <div class="kpi-grid">
+      <div class="kpi-card" id="card-total-pois" onclick="setLiveFilter('all')">
+        <div class="kpi-title">📍 POINTS D'INTÉRÊT (POI)</div>
+        <div class="kpi-value" id="kpi-total-pois" style="color:#38bdf8">0</div>
+        <div class="kpi-sub">Sites clients enregistrés</div>
+      </div>
+      <div class="kpi-card active" id="card-waiting" onclick="setLiveFilter('all')">
+        <div class="kpi-title">🚛 CAMIONS EN ATTENTE</div>
+        <div class="kpi-value" id="kpi-waiting" style="color:#fbbf24">0</div>
+        <div class="kpi-sub">Actuellement chez les clients</div>
+      </div>
+      <div class="kpi-card" id="card-alerts" onclick="setLiveFilter('alerts')">
+        <div class="kpi-title">🚨 ALERTES (> 2H / SITES SENSIBLES)</div>
+        <div class="kpi-value" id="kpi-alerts" style="color:#ef4444">0</div>
+        <div class="kpi-sub">Immobilisations critiques</div>
+      </div>
+    </div>
+
+    <!-- TABLE 1 : CAMIONS ACTUELLEMENT CHEZ LES CLIENTS -->
+    <div class="section-title">
+      <span>🚨 Camions actuellement en attente chez les clients</span>
+      <span id="active-count-lbl" style="font-size:12px;color:var(--txt-muted);font-weight:500"></span>
+    </div>
+
+    <!-- FILTRES PAR AGENCE & RECHERCHE INSTANTANÉE -->
+    <div class="filter-bar-active">
+      <div style="display:flex;align-items:center;gap:8px">
+        <label for="flt-active-agency" style="font-size:12px;font-weight:700;color:var(--txt-muted)">
+          <i class="fa-solid fa-building" style="color:var(--primary)"></i> Filtrer par Agence :
+        </label>
+        <select id="flt-active-agency" class="input-control" onchange="renderActiveTable()"
+          style="min-width:220px;font-weight:700;border-color:var(--primary);color:var(--primary);background:#0f182c;cursor:pointer">
+          <option value="ALL">🏢 Toutes les agences</option>
+          <option value="A">Agence A</option>
+          <option value="B">Agence B</option>
+          <option value="C">Agence C</option>
+          <option value="D">Agence D</option>
+        </select>
+      </div>
+
+      <div style="position:relative;flex:1;min-width:240px;max-width:420px;">
+        <i class="fa-solid fa-magnifying-glass"
+          style="position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--txt-dim);font-size:12px"></i>
+        <input type="text" id="flt-active-search" class="input-control"
+          placeholder="Rechercher camion, chauffeur, client/POI…" oninput="renderActiveTable()"
+          style="width:100%;padding-left:36px">
+      </div>
+
+      <button onclick="resetActiveFilters()" class="btn-nav" style="padding:7px 14px;font-size:11px">
+        <i class="fa-solid fa-rotate-left"></i> Réinitialiser
+      </button>
+
+      <button onclick="exportActiveExcel()" class="btn-nav"
+        style="padding:7px 14px;font-size:11px;margin-left:auto;border-color:var(--accent-green);color:var(--accent-green)">
+        <i class="fa-solid fa-file-excel"></i> Exporter Camions en attente
       </button>
     </div>
-  </div>
 
-  <!-- KPIS -->
-  <div class="kpi-grid">
-    <div class="kpi-card" id="card-total-pois" onclick="setLiveFilter('all')">
-      <div class="kpi-title">📍 POINTS D'INTÉRÊT (POI)</div>
-      <div class="kpi-value" id="kpi-total-pois" style="color:#38bdf8">0</div>
-      <div class="kpi-sub">Sites clients enregistrés</div>
+    <div class="table-container" style="max-height: 48vh; overflow-y:auto">
+      <table>
+        <thead>
+          <tr>
+            <th>Camion</th>
+            <th>Chauffeur</th>
+            <th>Agence</th>
+            <th>Client / POI</th>
+            <th>Heure d'Arrivée</th>
+            <th>Dernier Signal</th>
+            <th style="text-align:right">Temps d'Attente</th>
+          </tr>
+        </thead>
+        <tbody id="poi-active-tbody">
+          <tr>
+            <td colspan="7" style="text-align:center;padding:30px;color:var(--txt-muted)">Recherche des camions sur
+              site...</td>
+          </tr>
+        </tbody>
+      </table>
     </div>
-    <div class="kpi-card active" id="card-waiting" onclick="setLiveFilter('all')">
-      <div class="kpi-title">🚛 CAMIONS EN ATTENTE</div>
-      <div class="kpi-value" id="kpi-waiting" style="color:#fbbf24">0</div>
-      <div class="kpi-sub">Actuellement chez les clients</div>
-    </div>
-    <div class="kpi-card" id="card-alerts" onclick="setLiveFilter('alerts')">
-      <div class="kpi-title">🚨 ALERTES (> 2H / SITES SENSIBLES)</div>
-      <div class="kpi-value" id="kpi-alerts" style="color:#ef4444">0</div>
-      <div class="kpi-sub">Immobilisations critiques</div>
-    </div>
-  </div>
 
-  <!-- TABLE 1 : CAMIONS ACTUELLEMENT CHEZ LES CLIENTS -->
-  <div class="section-title">
-    <span>🚨 Camions actuellement en attente chez les clients</span>
-    <span id="active-count-lbl" style="font-size:12px;color:var(--txt-muted);font-weight:500"></span>
-  </div>
+    <!-- TABLE 2 : HISTORIQUE DES VISITES -->
+    <div class="section-title">
+      <span>💾 Historique des immobilisations &amp; passages</span>
+      <button onclick="exportHistoryExcel()" class="btn-nav" style="font-size:11px;padding:6px 12px">
+        <i class="fa-solid fa-file-excel"></i> Exporter Historique
+      </button>
+    </div>
 
-  <!-- FILTRES PAR AGENCE & RECHERCHE INSTANTANÉE -->
-  <div class="filter-bar-active">
-    <div style="display:flex;align-items:center;gap:8px">
-      <label for="flt-active-agency" style="font-size:12px;font-weight:700;color:var(--txt-muted)">
-        <i class="fa-solid fa-building" style="color:var(--primary)"></i> Filtrer par Agence :
-      </label>
-      <select id="flt-active-agency" class="input-control" onchange="renderActiveTable()" style="min-width:220px;font-weight:700;border-color:var(--primary);color:var(--primary);background:#0f182c;cursor:pointer">
-        <option value="ALL">🏢 Toutes les agences</option>
+    <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:center;">
+      <select id="flt-hist-agency" class="input-control" onchange="renderHistoryTable()"
+        style="min-width:170px;cursor:pointer">
+        <option value="ALL">🏢 Toutes agences</option>
         <option value="A">Agence A</option>
         <option value="B">Agence B</option>
         <option value="C">Agence C</option>
         <option value="D">Agence D</option>
       </select>
+      <input type="text" id="flt-hist-client" class="input-control" placeholder="🔍 Filtrer par client/POI…"
+        oninput="renderHistoryTable()">
+      <input type="text" id="flt-hist-truck" class="input-control" placeholder="🔍 Filtrer par camion…"
+        oninput="renderHistoryTable()">
+      <input type="date" id="flt-hist-date-from" class="input-control" onchange="renderHistoryTable()">
+      <input type="date" id="flt-hist-date-to" class="input-control" onchange="renderHistoryTable()">
+      <button onclick="resetHistFilters()" class="btn-nav" style="padding:6px 12px">↺ Reset</button>
     </div>
 
-    <div style="position:relative;flex:1;min-width:240px;max-width:420px;">
-      <i class="fa-solid fa-magnifying-glass" style="position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--txt-dim);font-size:12px"></i>
-      <input type="text" id="flt-active-search" class="input-control" placeholder="Rechercher camion, chauffeur, client/POI…" oninput="renderActiveTable()" style="width:100%;padding-left:36px">
+    <div class="table-container" style="max-height: 52vh; overflow-y:auto">
+      <table>
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th>Camion</th>
+            <th>Agence</th>
+            <th>Client / POI</th>
+            <th>Arrivée</th>
+            <th>Départ</th>
+            <th style="text-align:right">Durée Totale</th>
+          </tr>
+        </thead>
+        <tbody id="poi-history-tbody">
+          <tr>
+            <td colspan="7" style="text-align:center;padding:30px;color:var(--txt-muted)">Chargement de l'historique...
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </div>
+  </main>
 
-    <button onclick="resetActiveFilters()" class="btn-nav" style="padding:7px 14px;font-size:11px">
-      <i class="fa-solid fa-rotate-left"></i> Réinitialiser
-    </button>
+  <div id="toast"></div>
 
-    <button onclick="exportActiveExcel()" class="btn-nav" style="padding:7px 14px;font-size:11px;margin-left:auto;border-color:var(--accent-green);color:var(--accent-green)">
-      <i class="fa-solid fa-file-excel"></i> Exporter Camions en attente
-    </button>
-  </div>
+  <script>
+    const SUPABASE_URL = 'https://mfljrozyxyfkymzlnsmt.supabase.co';
+    const SUPABASE_KEY = 'sb_publishable_sMb9uHOr4gpyqmZGrkY-YQ_z90TgNAB';
+    const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
-  <div class="table-container" style="max-height: 48vh; overflow-y:auto">
-    <table>
-      <thead>
-        <tr>
-          <th>Camion</th>
-          <th>Chauffeur</th>
-          <th>Agence</th>
-          <th>Client / POI</th>
-          <th>Heure d'Arrivée</th>
-          <th>Dernier Signal</th>
-          <th style="text-align:right">Temps d'Attente</th>
-        </tr>
-      </thead>
-      <tbody id="poi-active-tbody">
-        <tr><td colspan="7" style="text-align:center;padding:30px;color:var(--txt-muted)">Recherche des camions sur site...</td></tr>
-      </tbody>
-    </table>
-  </div>
+    let poisList = [];
+    let activeVisits = [];
+    let historyVisits = [];
+    let liveFilter = 'all';
 
-  <!-- TABLE 2 : HISTORIQUE DES VISITES -->
-  <div class="section-title">
-    <span>💾 Historique des immobilisations &amp; passages</span>
-    <button onclick="exportHistoryExcel()" class="btn-nav" style="font-size:11px;padding:6px 12px">
-      <i class="fa-solid fa-file-excel"></i> Exporter Historique
-    </button>
-  </div>
-  
-  <div style="display:flex;gap:10px;margin-bottom:14px;flex-wrap:wrap;align-items:center;">
-    <select id="flt-hist-agency" class="input-control" onchange="renderHistoryTable()" style="min-width:170px;cursor:pointer">
-      <option value="ALL">🏢 Toutes agences</option>
-      <option value="A">Agence A</option>
-      <option value="B">Agence B</option>
-      <option value="C">Agence C</option>
-      <option value="D">Agence D</option>
-    </select>
-    <input type="text" id="flt-hist-client" class="input-control" placeholder="🔍 Filtrer par client/POI…" oninput="renderHistoryTable()">
-    <input type="text" id="flt-hist-truck" class="input-control" placeholder="🔍 Filtrer par camion…" oninput="renderHistoryTable()">
-    <input type="date" id="flt-hist-date-from" class="input-control" onchange="renderHistoryTable()">
-    <input type="date" id="flt-hist-date-to" class="input-control" onchange="renderHistoryTable()">
-    <button onclick="resetHistFilters()" class="btn-nav" style="padding:6px 12px">↺ Reset</button>
-  </div>
-
-  <div class="table-container" style="max-height: 52vh; overflow-y:auto">
-    <table>
-      <thead>
-        <tr>
-          <th>Date</th>
-          <th>Camion</th>
-          <th>Agence</th>
-          <th>Client / POI</th>
-          <th>Arrivée</th>
-          <th>Départ</th>
-          <th style="text-align:right">Durée Totale</th>
-        </tr>
-      </thead>
-      <tbody id="poi-history-tbody">
-        <tr><td colspan="7" style="text-align:center;padding:30px;color:var(--txt-muted)">Chargement de l'historique...</td></tr>
-      </tbody>
-    </table>
-  </div>
-</main>
-
-<div id="toast"></div>
-
-<script>
-const SUPABASE_URL = 'https://mfljrozyxyfkymzlnsmt.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_sMb9uHOr4gpyqmZGrkY-YQ_z90TgNAB';
-const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
-
-let poisList = [];
-let activeVisits = [];
-let historyVisits = [];
-let liveFilter = 'all';
-
-function showToast(msg, isError = false) {
-  const t = document.getElementById('toast');
-  t.textContent = msg;
-  t.style.display = 'block';
-  t.style.borderColor = isError ? '#ef4444' : '#10b981';
-  t.style.color = isError ? '#f87171' : '#34d399';
-  setTimeout(() => { t.style.display = 'none'; }, 3500);
-}
-
-async function initSession() {
-  const user = sessionStorage.getItem('numiplan_username') || 'utilisateur';
-  const role = sessionStorage.getItem('numiplan_user_role') || 'equipe';
-  const teamLock = sessionStorage.getItem('numiplan_team_lock') || '';
-
-  document.getElementById('u-name').textContent = user;
-  document.getElementById('u-team').textContent = teamLock || role.toUpperCase();
-
-  const { data: { session } } = await sb.auth.getSession();
-  if (!session) {
-    window.location.href = 'portail.html';
-    return;
-  }
-
-  loadPoiData(true);
-  // Rafraîchissement automatique économe toutes les 3 minutes (uniquement si l'onglet est actif)
-  setInterval(() => {
-    if (!document.hidden) loadPoiData(false);
-  }, 180000);
-}
-
-let _cachedPoiMasterList = null;
-let _lastTeamsDispoSyncTs = 0;
-let _cachedTeamsDispoRows = [];
-
-async function loadPoiData(forceFull = true) {
-  try {
-    if (forceFull) showToast('⏳ Récupération des données POI...');
-    
-    const safeQuery = async (p) => {
-      try {
-        const res = await p;
-        return res || { data: [] };
-      } catch (e) {
-        return { data: [] };
-      }
-    };
-
-    const needPois = forceFull || !_cachedPoiMasterList || !_cachedPoiMasterList.length;
-    const needHist = forceFull || !historyVisits.length || document.getElementById('tab-history')?.classList.contains('active');
-    const needTeamsDispo = forceFull || (Date.now() - _lastTeamsDispoSyncTs > 900000); // 15 min max
-
-    // Requêtes parallèles ultra-légères (sans jamais télécharger SEGMENTS_ERP ni les gros historiques)
-    const [poisRes, activeRes, histRes, dispoRes, teamsRes] = await Promise.all([
-      needPois ? safeQuery(sb.from('np_pois').select('id, name, lat, lng, radius, is_blacklist').limit(2000)) : Promise.resolve({ data: _cachedPoiMasterList }),
-      safeQuery(sb.from('np_poi_visits').select('*').is('left_at', null).order('arrived_at', { ascending: false })),
-      needHist ? safeQuery(sb.from('np_poi_visits').select('*').not('left_at', 'is', null).order('left_at', { ascending: false }).limit(200)) : Promise.resolve({ data: historyVisits }),
-      safeQuery(sb.from('np_dispo').select('v, chauffeur, etat, team').limit(1500)),
-      needTeamsDispo ? safeQuery(sb.from('numiplan_teams').select('team, dispo:payload->dispo').in('team', ['A1','A2','B1','B2','C1','C2','D1','D2'])) : Promise.resolve({ data: _cachedTeamsDispoRows })
-    ]);
-
-    if (needPois) _cachedPoiMasterList = poisRes.data || [];
-    if (needTeamsDispo) {
-      _cachedTeamsDispoRows = teamsRes.data || [];
-      _lastTeamsDispoSyncTs = Date.now();
+    function showToast(msg, isError = false) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.display = 'block';
+      t.style.borderColor = isError ? '#ef4444' : '#10b981';
+      t.style.color = isError ? '#f87171' : '#34d399';
+      setTimeout(() => { t.style.display = 'none'; }, 3500);
     }
 
+    async function initSession() {
+      const user = sessionStorage.getItem('numiplan_username') || 'utilisateur';
+      const role = sessionStorage.getItem('numiplan_user_role') || 'equipe';
+      const teamLock = sessionStorage.getItem('numiplan_team_lock') || '';
+
+      document.getElementById('u-name').textContent = user;
+      document.getElementById('u-team').textContent = teamLock || role.toUpperCase();
+
+      const { data: { session } } = await sb.auth.getSession();
+      if (!session) {
+        window.location.href = 'portail.html';
+        return;
+      }
+
+      loadPoiData(true);
+      // Rafraîchissement automatique économe toutes les 3 minutes (uniquement si l'onglet est actif)
+      setInterval(() => {
+        if (!document.hidden) loadPoiData(false);
+      }, 180000);
+    }
+
+    let _cachedPoiMasterList = null;
+    let _lastTeamsDispoSyncTs = 0;
+    let _cachedTeamsDispoRows = [];
+
+    async function loadPoiData(forceFull = true) {
+      try {
+        if (forceFull) showToast('⏳ Récupération des données POI...');
+
+        const safeQuery = async (p) => {
+          try {
+            const res = await p;
+            return res || { data: [] };
+          } catch (e) {
+            return { data: [] };
+          }
+        };
+
+        const needPois = forceFull || !_cachedPoiMasterList || !_cachedPoiMasterList.length;
+        const needHist = forceFull || !historyVisits.length || document.getElementById('tab-history')?.classList.contains('active');
+        const needTeamsDispo = forceFull || (Date.now() - _lastTeamsDispoSyncTs > 900000); // 15 min max
+
+        // Requêtes parallèles ultra-légères (sans jamais télécharger SEGMENTS_ERP ni les gros historiques)
+        const [poisRes, activeRes, histRes, dispoRes, teamsRes] = await Promise.all([
+          needPois ? safeQuery(sb.from('np_pois').select('id, name, lat, lng, radius, is_blacklist').limit(2000)) : Promise.resolve({ data: _cachedPoiMasterList }),
+          safeQuery(sb.from('np_poi_visits').select('*').is('left_at', null).order('arrived_at', { ascending: false })),
+          needHist ? safeQuery(sb.from('np_poi_visits').select('*').not('left_at', 'is', null).order('left_at', { ascending: false }).limit(200)) : Promise.resolve({ data: historyVisits }),
+          safeQuery(sb.from('np_dispo').select('v, chauffeur, etat, team').limit(1500)),
+          needTeamsDispo ? safeQuery(sb.from('numiplan_teams').select('team, dispo:payload->dispo').in('team', ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'])) : Promise.resolve({ data: _cachedTeamsDispoRows })
+        ]);
+
+        if (needPois) _cachedPoiMasterList = poisRes.data || [];
+        if (needTeamsDispo) {
+          _cachedTeamsDispoRows = teamsRes.data || [];
+          _lastTeamsDispoSyncTs = Date.now();
+        }
+
+        poisList = _cachedPoiMasterList || [];
+        activeVisits = activeRes.data || [];
+        historyVisits = histRes.data || [];
+
+        const dispoMap = {};
+        (dispoRes.data || []).forEach(d => {
+          if (d.v) dispoMap[d.v.trim().toUpperCase()] = { ...d };
+        });
+
+        // Synchronisation légère avec uniquement la clé `dispo` de numiplan_teams (A1..D2 uniquement)
+        const teamsData = (_cachedTeamsDispoRows || []).slice();
+        teamsData.forEach(t => {
+          const teamName = t.team || '';
+          const dispoList = Array.isArray(t.dispo) ? t.dispo : [];
+          dispoList.forEach(item => {
+            const mat = (item.v || '').trim().toUpperCase();
+            if (!mat) return;
+            if (!dispoMap[mat]) {
+              dispoMap[mat] = { v: mat };
+            }
+            if (item.chauffeur) dispoMap[mat].chauffeur = item.chauffeur;
+            if (item.etat) dispoMap[mat].etat = item.etat;
+            if (teamName) dispoMap[mat].team = teamName[0];
+          });
+        });
+
+        // Compléter les visites actives avec chauffeur, durée et agence
+        const now = new Date();
+        activeVisits.forEach(v => {
+          const arr = new Date(v.arrived_at);
+          v.duration_hours = (now - arr) / (1000 * 3600);
+          const d = dispoMap[(v.v || '').trim().toUpperCase()];
+          v.chauffeur = d?.chauffeur || '—';
+          v.etat = d?.etat || '';
+          if (!v.team && d?.team) v.team = d.team;
+        });
+
     poisList = _cachedPoiMasterList || [];
-    activeVisits = activeRes.data || [];
-    historyVisits = histRes.data || [];
-    
+    const normPlate = s => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+
     const dispoMap = {};
     (dispoRes.data || []).forEach(d => {
-      if (d.v) dispoMap[d.v.trim().toUpperCase()] = { ...d };
+      const np = normPlate(d && d.v);
+      if (np) dispoMap[np] = { ...d };
     });
 
-    // Synchronisation légère avec uniquement la clé `dispo` de numiplan_teams (A1..D2 uniquement)
+    // Flotte officielle Sharik & Partenaire uniquement (équipes A1..D2 dans numiplan_teams)
+    const activeFleetSet = new Set();
     const teamsData = (_cachedTeamsDispoRows || []).slice();
     teamsData.forEach(t => {
       const teamName = t.team || '';
       const dispoList = Array.isArray(t.dispo) ? t.dispo : [];
       dispoList.forEach(item => {
         const mat = (item.v || '').trim().toUpperCase();
-        if (!mat) return;
-        if (!dispoMap[mat]) {
-          dispoMap[mat] = { v: mat };
+        const np = normPlate(mat);
+        if (!np) return;
+        activeFleetSet.add(np);
+        if (!dispoMap[np]) {
+          dispoMap[np] = { v: mat };
         }
-        if (item.chauffeur) dispoMap[mat].chauffeur = item.chauffeur;
-        if (item.etat) dispoMap[mat].etat = item.etat;
-        if (teamName) dispoMap[mat].team = teamName[0];
+        if (item.chauffeur) dispoMap[np].chauffeur = item.chauffeur;
+        if (item.etat) dispoMap[np].etat = item.etat;
+        if (teamName) dispoMap[np].team = teamName[0];
       });
     });
+
+    // Filtrer STRICTEMENT sur la flotte active Sharik & Partenaire (exclure tout camion hors-flotte)
+    const isFleetTruck = (vObj) => {
+      if (activeFleetSet.size === 0) return true; // garde-fou si numiplan_teams indisponible
+      const np = normPlate(vObj && vObj.v);
+      return np && activeFleetSet.has(np);
+    };
+
+    activeVisits = (activeRes.data || []).filter(isFleetTruck);
+    historyVisits = (histRes.data || []).filter(isFleetTruck);
 
     // Compléter les visites actives avec chauffeur, durée et agence
     const now = new Date();
     activeVisits.forEach(v => {
       const arr = new Date(v.arrived_at);
       v.duration_hours = (now - arr) / (1000 * 3600);
-      const d = dispoMap[(v.v || '').trim().toUpperCase()];
+      const d = dispoMap[normPlate(v.v)];
       v.chauffeur = d?.chauffeur || '—';
       v.etat = d?.etat || '';
-      if (!v.team && d?.team) v.team = d.team;
+      if (d?.team) v.team = d.team;
     });
 
-    // Compléter également l'historique avec l'agence si disponible
+    // Compléter également l'historique avec chauffeur et agence
     historyVisits.forEach(v => {
-      const d = dispoMap[(v.v || '').trim().toUpperCase()];
-      if (!v.team && d?.team) v.team = d.team;
+      const d = dispoMap[normPlate(v.v)];
+      if (d?.chauffeur && !v.chauffeur) v.chauffeur = d.chauffeur;
+      if (d?.team) v.team = d.team;
     });
 
-    // Remplir dynamiquement les filtres d'agence avec compteurs
-    populateAgencyFilters();
+        renderActiveTable();
+        renderHistoryTable();
+        showToast('✅ Suivi POI à jour');
 
-    // KPIs
-    document.getElementById('kpi-total-pois').textContent = poisList.length.toLocaleString('fr-FR');
-    document.getElementById('kpi-waiting').textContent = activeVisits.length;
-    const alertsCount = activeVisits.filter(v => v.duration_hours >= 2.0).length;
-    document.getElementById('kpi-alerts').textContent = alertsCount;
-
-    document.getElementById('poi-meta').textContent = `Dernière synchronisation GPS : ${new Date().toLocaleTimeString('fr-FR')} · ${activeVisits.length} camion(s) sur site`;
-
-    renderActiveTable();
-    renderHistoryTable();
-    showToast('✅ Suivi POI à jour');
-
-  } catch (err) {
-    console.error('Erreur POI:', err);
-    showToast('Erreur: ' + err.message, true);
-  }
-}
-
-// Formatage d'affichage d'une Agence (Équipe)
-function formatAgency(raw) {
-  if (!raw) return { code: '—', label: 'Non défini', class: 'agency-other' };
-  const clean = String(raw).trim().toUpperCase();
-  const letter = clean.length > 0 ? clean[0] : '';
-  if (['A', 'B', 'C', 'D'].includes(letter)) {
-    return {
-      code: letter,
-      label: `Agence ${letter}`,
-      class: `agency-${letter.toLowerCase()}`
-    };
-  }
-  return {
-    code: clean,
-    label: `Agence ${clean}`,
-    class: 'agency-other'
-  };
-}
-
-// Peupler les sélecteurs d'agences avec compteurs en temps réel
-function populateAgencyFilters() {
-  const selActive = document.getElementById('flt-active-agency');
-  if (selActive) {
-    const curActive = selActive.value || 'ALL';
-    const countsActive = { 'ALL': activeVisits.length };
-    activeVisits.forEach(v => {
-      const raw = (v.team || '').trim().toUpperCase();
-      const ag = raw ? (['A','B','C','D'].includes(raw[0]) ? raw[0] : raw) : 'AUTRE';
-      countsActive[ag] = (countsActive[ag] || 0) + 1;
-    });
-
-    const agOrder = ['A', 'B', 'C', 'D'];
-    Object.keys(countsActive).forEach(k => {
-      if (k !== 'ALL' && !agOrder.includes(k) && k !== 'AUTRE') agOrder.push(k);
-    });
-    if (countsActive['AUTRE']) agOrder.push('AUTRE');
-
-    let html = `<option value="ALL">🏢 Toutes les agences (${activeVisits.length})</option>`;
-    agOrder.forEach(ag => {
-      const cnt = countsActive[ag] || 0;
-      const label = ag === 'AUTRE' ? 'Autres / Sans agence' : `Agence ${ag}`;
-      html += `<option value="${ag}">${label} (${cnt})</option>`;
-    });
-    selActive.innerHTML = html;
-    if (countsActive[curActive] !== undefined) selActive.value = curActive;
-    else selActive.value = 'ALL';
-  }
-
-  const selHist = document.getElementById('flt-hist-agency');
-  if (selHist) {
-    const curHist = selHist.value || 'ALL';
-    const countsHist = { 'ALL': historyVisits.length };
-    historyVisits.forEach(v => {
-      const raw = (v.team || '').trim().toUpperCase();
-      const ag = raw ? (['A','B','C','D'].includes(raw[0]) ? raw[0] : raw) : 'AUTRE';
-      countsHist[ag] = (countsHist[ag] || 0) + 1;
-    });
-
-    const agOrder = ['A', 'B', 'C', 'D'];
-    Object.keys(countsHist).forEach(k => {
-      if (k !== 'ALL' && !agOrder.includes(k) && k !== 'AUTRE') agOrder.push(k);
-    });
-    if (countsHist['AUTRE']) agOrder.push('AUTRE');
-
-    let html = `<option value="ALL">🏢 Toutes agences (${historyVisits.length})</option>`;
-    agOrder.forEach(ag => {
-      const cnt = countsHist[ag] || 0;
-      const label = ag === 'AUTRE' ? 'Autres' : `Agence ${ag}`;
-      html += `<option value="${ag}">${label} (${cnt})</option>`;
-    });
-    selHist.innerHTML = html;
-    if (countsHist[curHist] !== undefined) selHist.value = curHist;
-    else selHist.value = 'ALL';
-  }
-}
-
-function setLiveFilter(flt) {
-  liveFilter = flt;
-  document.getElementById('card-waiting').classList.toggle('active', flt === 'all');
-  document.getElementById('card-alerts').classList.toggle('active', flt === 'alerts');
-  renderActiveTable();
-}
-
-function renderActiveTable() {
-  const tbody = document.getElementById('poi-active-tbody');
-  const selAgency = document.getElementById('flt-active-agency')?.value || 'ALL';
-  const q = (document.getElementById('flt-active-search')?.value || '').trim().toLowerCase();
-
-  let list = activeVisits;
-  if (liveFilter === 'alerts') {
-    list = list.filter(v => v.duration_hours >= 2.0);
-  }
-
-  // Filtrage par Agence
-  if (selAgency !== 'ALL') {
-    list = list.filter(v => {
-      const raw = (v.team || '').trim().toUpperCase();
-      const agLetter = raw ? raw[0] : '';
-      if (selAgency === 'AUTRE') return !raw || !['A','B','C','D'].includes(agLetter);
-      return raw === selAgency || agLetter === selAgency;
-    });
-  }
-
-  // Filtrage par recherche plein texte (camion, chauffeur, client/poi)
-  if (q) {
-    list = list.filter(v => {
-      const agInfo = formatAgency(v.team);
-      const txt = `${v.v || ''} ${v.chauffeur || ''} ${v.poi_name || ''} ${v.team || ''} ${agInfo.label}`.toLowerCase();
-      return txt.includes(q);
-    });
-  }
-
-  document.getElementById('active-count-lbl').textContent = `${list.length} / ${activeVisits.length} camion(s) affiché(s)`;
-
-  if (!list.length) {
-    tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--txt-muted)">${liveFilter === 'alerts' ? 'Aucune alerte (> 2H) pour cette sélection.' : 'Aucun camion ne correspond aux filtres sélectionnés.'}</td></tr>`;
-    return;
-  }
-
-  tbody.innerHTML = list.map(v => {
-    const hours = Math.floor(v.duration_hours || 0);
-    const mins = Math.round(((v.duration_hours || 0) - hours) * 60);
-    const waitStr = `${hours}h ${mins}m`;
-    const isAlert = v.duration_hours >= 2.0;
-    const agInfo = formatAgency(v.team);
-
-    let panneTag = '';
-    if (v.etat && v.etat.toLowerCase().includes('panne')) {
-      panneTag = ' <span style="background:#ef4444;color:#fff;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700">PANNE</span>';
+      } catch (err) {
+        console.error('Erreur POI:', err);
+        showToast('Erreur: ' + err.message, true);
+      }
     }
 
-    return `
+    // Formatage d'affichage d'une Agence (Équipe)
+    function formatAgency(raw) {
+      if (!raw) return { code: '—', label: 'Non défini', class: 'agency-other' };
+      const clean = String(raw).trim().toUpperCase();
+      const letter = clean.length > 0 ? clean[0] : '';
+      if (['A', 'B', 'C', 'D'].includes(letter)) {
+        return {
+          code: letter,
+          label: `Agence ${letter}`,
+          class: `agency-${letter.toLowerCase()}`
+        };
+      }
+      return {
+        code: clean,
+        label: `Agence ${clean}`,
+        class: 'agency-other'
+      };
+    }
+
+    // Peupler les sélecteurs d'agences avec compteurs en temps réel
+    function populateAgencyFilters() {
+      const selActive = document.getElementById('flt-active-agency');
+      if (selActive) {
+        const curActive = selActive.value || 'ALL';
+        const countsActive = { 'ALL': activeVisits.length };
+        activeVisits.forEach(v => {
+          const raw = (v.team || '').trim().toUpperCase();
+          const ag = raw ? (['A', 'B', 'C', 'D'].includes(raw[0]) ? raw[0] : raw) : 'AUTRE';
+          countsActive[ag] = (countsActive[ag] || 0) + 1;
+        });
+
+        const agOrder = ['A', 'B', 'C', 'D'];
+        Object.keys(countsActive).forEach(k => {
+          if (k !== 'ALL' && !agOrder.includes(k) && k !== 'AUTRE') agOrder.push(k);
+        });
+        if (countsActive['AUTRE']) agOrder.push('AUTRE');
+
+        let html = `<option value="ALL">🏢 Toutes les agences (${activeVisits.length})</option>`;
+        agOrder.forEach(ag => {
+          const cnt = countsActive[ag] || 0;
+          const label = ag === 'AUTRE' ? 'Autres / Sans agence' : `Agence ${ag}`;
+          html += `<option value="${ag}">${label} (${cnt})</option>`;
+        });
+        selActive.innerHTML = html;
+        if (countsActive[curActive] !== undefined) selActive.value = curActive;
+        else selActive.value = 'ALL';
+      }
+
+      const selHist = document.getElementById('flt-hist-agency');
+      if (selHist) {
+        const curHist = selHist.value || 'ALL';
+        const countsHist = { 'ALL': historyVisits.length };
+        historyVisits.forEach(v => {
+          const raw = (v.team || '').trim().toUpperCase();
+          const ag = raw ? (['A', 'B', 'C', 'D'].includes(raw[0]) ? raw[0] : raw) : 'AUTRE';
+          countsHist[ag] = (countsHist[ag] || 0) + 1;
+        });
+
+        const agOrder = ['A', 'B', 'C', 'D'];
+        Object.keys(countsHist).forEach(k => {
+          if (k !== 'ALL' && !agOrder.includes(k) && k !== 'AUTRE') agOrder.push(k);
+        });
+        if (countsHist['AUTRE']) agOrder.push('AUTRE');
+
+        let html = `<option value="ALL">🏢 Toutes agences (${historyVisits.length})</option>`;
+        agOrder.forEach(ag => {
+          const cnt = countsHist[ag] || 0;
+          const label = ag === 'AUTRE' ? 'Autres' : `Agence ${ag}`;
+          html += `<option value="${ag}">${label} (${cnt})</option>`;
+        });
+        selHist.innerHTML = html;
+        if (countsHist[curHist] !== undefined) selHist.value = curHist;
+        else selHist.value = 'ALL';
+      }
+    }
+
+    function setLiveFilter(flt) {
+      liveFilter = flt;
+      document.getElementById('card-waiting').classList.toggle('active', flt === 'all');
+      document.getElementById('card-alerts').classList.toggle('active', flt === 'alerts');
+      renderActiveTable();
+    }
+
+    function renderActiveTable() {
+      const tbody = document.getElementById('poi-active-tbody');
+      const selAgency = document.getElementById('flt-active-agency')?.value || 'ALL';
+      const q = (document.getElementById('flt-active-search')?.value || '').trim().toLowerCase();
+
+      let list = activeVisits;
+      if (liveFilter === 'alerts') {
+        list = list.filter(v => v.duration_hours >= 2.0);
+      }
+
+      // Filtrage par Agence
+      if (selAgency !== 'ALL') {
+        list = list.filter(v => {
+          const raw = (v.team || '').trim().toUpperCase();
+          const agLetter = raw ? raw[0] : '';
+          if (selAgency === 'AUTRE') return !raw || !['A', 'B', 'C', 'D'].includes(agLetter);
+          return raw === selAgency || agLetter === selAgency;
+        });
+      }
+
+      // Filtrage par recherche plein texte (camion, chauffeur, client/poi)
+      if (q) {
+        list = list.filter(v => {
+          const agInfo = formatAgency(v.team);
+          const txt = `${v.v || ''} ${v.chauffeur || ''} ${v.poi_name || ''} ${v.team || ''} ${agInfo.label}`.toLowerCase();
+          return txt.includes(q);
+        });
+      }
+
+      document.getElementById('active-count-lbl').textContent = `${list.length} / ${activeVisits.length} camion(s) affiché(s)`;
+
+      if (!list.length) {
+        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--txt-muted)">${liveFilter === 'alerts' ? 'Aucune alerte (> 2H) pour cette sélection.' : 'Aucun camion ne correspond aux filtres sélectionnés.'}</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = list.map(v => {
+        const hours = Math.floor(v.duration_hours || 0);
+        const mins = Math.round(((v.duration_hours || 0) - hours) * 60);
+        const waitStr = `${hours}h ${mins}m`;
+        const isAlert = v.duration_hours >= 2.0;
+        const agInfo = formatAgency(v.team);
+
+        let panneTag = '';
+        if (v.etat && v.etat.toLowerCase().includes('panne')) {
+          panneTag = ' <span style="background:#ef4444;color:#fff;padding:2px 6px;border-radius:4px;font-size:10px;font-weight:700">PANNE</span>';
+        }
+
+        return `
       <tr style="${isAlert ? 'background:rgba(239,68,68,0.08);border-left:4px solid #ef4444' : ''}">
         <td style="font-family:'JetBrains Mono',monospace;font-weight:700;color:#38bdf8">${v.v}${panneTag}</td>
         <td>${v.chauffeur || '—'}</td>
@@ -769,107 +889,107 @@ function renderActiveTable() {
         </td>
       </tr>
     `;
-  }).join('');
-}
-
-function resetActiveFilters() {
-  const sel = document.getElementById('flt-active-agency');
-  if (sel) sel.value = 'ALL';
-  const inp = document.getElementById('flt-active-search');
-  if (inp) inp.value = '';
-  renderActiveTable();
-  showToast('Filtres réinitialisés');
-}
-
-function exportActiveExcel() {
-  const selAgency = document.getElementById('flt-active-agency')?.value || 'ALL';
-  const q = (document.getElementById('flt-active-search')?.value || '').trim().toLowerCase();
-
-  let list = activeVisits;
-  if (liveFilter === 'alerts') list = list.filter(v => v.duration_hours >= 2.0);
-  if (selAgency !== 'ALL') {
-    list = list.filter(v => {
-      const raw = (v.team || '').trim().toUpperCase();
-      const agLetter = raw ? raw[0] : '';
-      if (selAgency === 'AUTRE') return !raw || !['A','B','C','D'].includes(agLetter);
-      return raw === selAgency || agLetter === selAgency;
-    });
-  }
-  if (q) {
-    list = list.filter(v => {
-      const agInfo = formatAgency(v.team);
-      const txt = `${v.v || ''} ${v.chauffeur || ''} ${v.poi_name || ''} ${v.team || ''} ${agInfo.label}`.toLowerCase();
-      return txt.includes(q);
-    });
-  }
-
-  if (!list.length) {
-    showToast('⚠️ Aucun camion à exporter pour ces filtres.', true);
-    return;
-  }
-
-  const exportData = list.map(v => {
-    const hours = Math.floor(v.duration_hours || 0);
-    const mins = Math.round(((v.duration_hours || 0) - hours) * 60);
-    const agInfo = formatAgency(v.team);
-    return {
-      'Camion': v.v,
-      'Chauffeur': v.chauffeur || '',
-      'Agence': agInfo.label,
-      'Client / POI': v.poi_name || '',
-      'Heure Arrivée': v.arrived_at ? new Date(v.arrived_at).toLocaleString('fr-FR') : '',
-      'Dernier Signal': v.last_seen_at ? new Date(v.last_seen_at).toLocaleString('fr-FR') : '',
-      'Temps Attente': `${hours}h ${mins}m`,
-      'Statut Alerte': (v.duration_hours >= 2.0) ? 'CRITIQUE (>2H)' : 'NORMAL'
-    };
-  });
-
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.json_to_sheet(exportData);
-  XLSX.utils.book_append_sheet(wb, ws, 'Camions_En_Attente');
-  XLSX.writeFile(wb, `Numiplan_Camions_Attente_${selAgency}_${new Date().toISOString().split('T')[0]}.xlsx`);
-  showToast('✅ Export Excel généré avec succès');
-}
-
-function renderHistoryTable() {
-  const tbody = document.getElementById('poi-history-tbody');
-  const selAgency = document.getElementById('flt-hist-agency')?.value || 'ALL';
-  const qClient = (document.getElementById('flt-hist-client')?.value || '').trim().toLowerCase();
-  const qTruck = (document.getElementById('flt-hist-truck')?.value || '').trim().toLowerCase();
-  const dFrom = document.getElementById('flt-hist-date-from')?.value;
-  const dTo = document.getElementById('flt-hist-date-to')?.value;
-
-  const filtered = historyVisits.filter(v => {
-    if (selAgency !== 'ALL') {
-      const raw = (v.team || '').trim().toUpperCase();
-      const agLetter = raw ? raw[0] : '';
-      if (selAgency === 'AUTRE') {
-        if (raw && ['A','B','C','D'].includes(agLetter)) return false;
-      } else {
-        if (raw !== selAgency && agLetter !== selAgency) return false;
-      }
+      }).join('');
     }
-    if (qClient && !(v.poi_name || '').toLowerCase().includes(qClient)) return false;
-    if (qTruck && !(v.v || '').toLowerCase().includes(qTruck)) return false;
-    if (dFrom && v.arrived_at && v.arrived_at.split('T')[0] < dFrom) return false;
-    if (dTo && v.arrived_at && v.arrived_at.split('T')[0] > dTo) return false;
-    return true;
-  });
 
-  if (!filtered.length) {
-    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--txt-muted)">Aucune visite trouvée pour les filtres sélectionnés.</td></tr>';
-    return;
-  }
+    function resetActiveFilters() {
+      const sel = document.getElementById('flt-active-agency');
+      if (sel) sel.value = 'ALL';
+      const inp = document.getElementById('flt-active-search');
+      if (inp) inp.value = '';
+      renderActiveTable();
+      showToast('Filtres réinitialisés');
+    }
 
-  tbody.innerHTML = filtered.slice(0, 150).map(v => {
-    const durH = Number(v.duration_hours || 0);
-    const hours = Math.floor(durH);
-    const mins = Math.round((durH - hours) * 60);
-    const durStr = durH > 0 ? `${hours}h ${mins}m` : '—';
-    const dateStr = v.arrived_at ? new Date(v.arrived_at).toLocaleDateString('fr-FR') : '—';
-    const agInfo = formatAgency(v.team);
+    function exportActiveExcel() {
+      const selAgency = document.getElementById('flt-active-agency')?.value || 'ALL';
+      const q = (document.getElementById('flt-active-search')?.value || '').trim().toLowerCase();
 
-    return `
+      let list = activeVisits;
+      if (liveFilter === 'alerts') list = list.filter(v => v.duration_hours >= 2.0);
+      if (selAgency !== 'ALL') {
+        list = list.filter(v => {
+          const raw = (v.team || '').trim().toUpperCase();
+          const agLetter = raw ? raw[0] : '';
+          if (selAgency === 'AUTRE') return !raw || !['A', 'B', 'C', 'D'].includes(agLetter);
+          return raw === selAgency || agLetter === selAgency;
+        });
+      }
+      if (q) {
+        list = list.filter(v => {
+          const agInfo = formatAgency(v.team);
+          const txt = `${v.v || ''} ${v.chauffeur || ''} ${v.poi_name || ''} ${v.team || ''} ${agInfo.label}`.toLowerCase();
+          return txt.includes(q);
+        });
+      }
+
+      if (!list.length) {
+        showToast('⚠️ Aucun camion à exporter pour ces filtres.', true);
+        return;
+      }
+
+      const exportData = list.map(v => {
+        const hours = Math.floor(v.duration_hours || 0);
+        const mins = Math.round(((v.duration_hours || 0) - hours) * 60);
+        const agInfo = formatAgency(v.team);
+        return {
+          'Camion': v.v,
+          'Chauffeur': v.chauffeur || '',
+          'Agence': agInfo.label,
+          'Client / POI': v.poi_name || '',
+          'Heure Arrivée': v.arrived_at ? new Date(v.arrived_at).toLocaleString('fr-FR') : '',
+          'Dernier Signal': v.last_seen_at ? new Date(v.last_seen_at).toLocaleString('fr-FR') : '',
+          'Temps Attente': `${hours}h ${mins}m`,
+          'Statut Alerte': (v.duration_hours >= 2.0) ? 'CRITIQUE (>2H)' : 'NORMAL'
+        };
+      });
+
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(exportData);
+      XLSX.utils.book_append_sheet(wb, ws, 'Camions_En_Attente');
+      XLSX.writeFile(wb, `Numiplan_Camions_Attente_${selAgency}_${new Date().toISOString().split('T')[0]}.xlsx`);
+      showToast('✅ Export Excel généré avec succès');
+    }
+
+    function renderHistoryTable() {
+      const tbody = document.getElementById('poi-history-tbody');
+      const selAgency = document.getElementById('flt-hist-agency')?.value || 'ALL';
+      const qClient = (document.getElementById('flt-hist-client')?.value || '').trim().toLowerCase();
+      const qTruck = (document.getElementById('flt-hist-truck')?.value || '').trim().toLowerCase();
+      const dFrom = document.getElementById('flt-hist-date-from')?.value;
+      const dTo = document.getElementById('flt-hist-date-to')?.value;
+
+      const filtered = historyVisits.filter(v => {
+        if (selAgency !== 'ALL') {
+          const raw = (v.team || '').trim().toUpperCase();
+          const agLetter = raw ? raw[0] : '';
+          if (selAgency === 'AUTRE') {
+            if (raw && ['A', 'B', 'C', 'D'].includes(agLetter)) return false;
+          } else {
+            if (raw !== selAgency && agLetter !== selAgency) return false;
+          }
+        }
+        if (qClient && !(v.poi_name || '').toLowerCase().includes(qClient)) return false;
+        if (qTruck && !(v.v || '').toLowerCase().includes(qTruck)) return false;
+        if (dFrom && v.arrived_at && v.arrived_at.split('T')[0] < dFrom) return false;
+        if (dTo && v.arrived_at && v.arrived_at.split('T')[0] > dTo) return false;
+        return true;
+      });
+
+      if (!filtered.length) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--txt-muted)">Aucune visite trouvée pour les filtres sélectionnés.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.slice(0, 150).map(v => {
+        const durH = Number(v.duration_hours || 0);
+        const hours = Math.floor(durH);
+        const mins = Math.round((durH - hours) * 60);
+        const durStr = durH > 0 ? `${hours}h ${mins}m` : '—';
+        const dateStr = v.arrived_at ? new Date(v.arrived_at).toLocaleDateString('fr-FR') : '—';
+        const agInfo = formatAgency(v.team);
+
+        return `
       <tr>
         <td style="font-weight:600">${dateStr}</td>
         <td style="font-family:'JetBrains Mono',monospace;font-weight:700;color:#38bdf8">${v.v}</td>
@@ -880,32 +1000,33 @@ function renderHistoryTable() {
         <td style="text-align:right;font-weight:700;color:${durH >= 2.0 ? '#ef4444' : 'var(--txt-main)'}">${durStr}</td>
       </tr>
     `;
-  }).join('');
-}
+      }).join('');
+    }
 
-function resetHistFilters() {
-  const sel = document.getElementById('flt-hist-agency');
-  if (sel) sel.value = 'ALL';
-  document.getElementById('flt-hist-client').value = '';
-  document.getElementById('flt-hist-truck').value = '';
-  document.getElementById('flt-hist-date-from').value = '';
-  document.getElementById('flt-hist-date-to').value = '';
-  renderHistoryTable();
-}
+    function resetHistFilters() {
+      const sel = document.getElementById('flt-hist-agency');
+      if (sel) sel.value = 'ALL';
+      document.getElementById('flt-hist-client').value = '';
+      document.getElementById('flt-hist-truck').value = '';
+      document.getElementById('flt-hist-date-from').value = '';
+      document.getElementById('flt-hist-date-to').value = '';
+      renderHistoryTable();
+    }
 
-function exportHistoryExcel() {
-  if (!historyVisits.length) {
-    showToast('⚠️ Aucun historique à exporter.', true);
-    return;
-  }
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.json_to_sheet(historyVisits);
-  XLSX.utils.book_append_sheet(wb, ws, 'Historique_POI');
-  XLSX.writeFile(wb, `Historique_POI_${new Date().toISOString().split('T')[0]}.xlsx`);
-  showToast('✅ Export Excel généré');
-}
+    function exportHistoryExcel() {
+      if (!historyVisits.length) {
+        showToast('⚠️ Aucun historique à exporter.', true);
+        return;
+      }
+      const wb = XLSX.utils.book_new();
+      const ws = XLSX.utils.json_to_sheet(historyVisits);
+      XLSX.utils.book_append_sheet(wb, ws, 'Historique_POI');
+      XLSX.writeFile(wb, `Historique_POI_${new Date().toISOString().split('T')[0]}.xlsx`);
+      showToast('✅ Export Excel généré');
+    }
 
-window.addEventListener('DOMContentLoaded', initSession);
-</script>
+    window.addEventListener('DOMContentLoaded', initSession);
+  </script>
 </body>
+
 </html>
