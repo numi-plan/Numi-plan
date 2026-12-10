@@ -597,6 +597,57 @@
 </footer>
 
 <script>
+  // ── AUTO-NETTOYAGE PRÉVENTIF DU LOCALSTORAGE (évite QuotaExceededError 5 Mo sur Chrome) ──
+  function purgeBloatedLocalStorage(aggressive) {
+    try {
+      const BLOATED_KEYS = [
+        'numiplan_archives_v2',
+        'numiplan_archives_v1',
+        'numiplan_v4_store',
+        'numiplan_data_v5',
+        'numiplan_weekly_report_cache',
+        'numiplan_admin_balance_data',
+        'sharik_tv_raw_csv',
+        'sharik_tv_roulage',
+        'ot_non_realises'
+      ];
+      BLOATED_KEYS.forEach(k => { try { localStorage.removeItem(k); } catch(e) {} });
+
+      // Nettoyer les clés dynamiques accumulées (alertes POI/blacklist, exports) + gros blobs résiduels
+      const keysToRemove = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k) continue;
+        const isAuthKey = k.startsWith('sb-') && k.includes('auth-token');
+        const isPendingOfflineKey = (k === 'numiplan_pending_cloud_saves');
+        if (aggressive) {
+          if (k !== 'numiplan_theme' && !isPendingOfflineKey) keysToRemove.push(k);
+          continue;
+        }
+        if (isAuthKey || isPendingOfflineKey || k === 'numiplan_theme') continue;
+        if (
+          k.startsWith('blacklist_time_') ||
+          k.startsWith('poi_warning_time_') ||
+          k.startsWith('blacklist_ack_') ||
+          k.startsWith('numiplan_auto_export_') ||
+          k.startsWith('numiplan_last_bascule_')
+        ) {
+          keysToRemove.push(k);
+        } else {
+          try {
+            const val = localStorage.getItem(k);
+            if (val && val.length > 250000) {
+              keysToRemove.push(k);
+            }
+          } catch(e) {}
+        }
+      }
+      keysToRemove.forEach(k => { try { localStorage.removeItem(k); } catch(e) {} });
+    } catch(e) {}
+  }
+  // Exécution immédiate AVANT initialisation de Supabase Auth
+  purgeBloatedLocalStorage(false);
+
   const SUPABASE_URL = "https://mfljrozyxyfkymzlnsmt.supabase.co";
   const SUPABASE_KEY = "sb_publishable_sMb9uHOr4gpyqmZGrkY-YQ_z90TgNAB";
   const sbClient = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
@@ -634,11 +685,26 @@
     submitBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Authentification en cours...';
 
     try {
+      purgeBloatedLocalStorage(false);
       const email = rawLogin.includes('@') ? rawLogin : (rawLogin + '@sharik.numilog.com');
-      const { data, error } = await sbClient.auth.signInWithPassword({
-        email: email,
-        password: pwd
-      });
+      let authRes;
+      try {
+        authRes = await sbClient.auth.signInWithPassword({
+          email: email,
+          password: pwd
+        });
+      } catch (storageErr) {
+        if (storageErr && String(storageErr.message || storageErr).toLowerCase().includes('quota')) {
+          purgeBloatedLocalStorage(true);
+          authRes = await sbClient.auth.signInWithPassword({
+            email: email,
+            password: pwd
+          });
+        } else {
+          throw storageErr;
+        }
+      }
+      const { data, error } = authRes;
 
       if (error || !data || !data.user) {
         throw new Error("Identifiant ou mot de passe incorrect");
