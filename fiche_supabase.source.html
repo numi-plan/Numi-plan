@@ -502,7 +502,7 @@
   function cloneEquipePayload(src) {
     return JSON.parse(JSON.stringify(src));
   }
-  const TRACABILITE_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+  const TRACABILITE_MAX_AGE_MS = 2 * 24 * 60 * 60 * 1000;
   function purgeTracabilite3Days(list) {
     if (!Array.isArray(list)) return [];
     const cutoff = Date.now() - TRACABILITE_MAX_AGE_MS;
@@ -510,9 +510,22 @@
       if (!item) return false;
       const ts = Number(item.timestamp) || 0;
       return ts >= cutoff;
-    }).slice(0, 500);
+    }).slice(0, 50);
   }
   window.purgeTracabilite3Days = purgeTracabilite3Days;
+  function pruneOldAnomalies(anomObj) {
+    if (!anomObj || typeof anomObj !== 'object') return {};
+    const cutoffDate = new Date(Date.now() - 35 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const clean = {};
+    Object.entries(anomObj).forEach(([k, v]) => {
+      const dStr = (v && v.date) || (k.includes('_') ? k.split('_').pop() : '');
+      if (!dStr || dStr >= cutoffDate) {
+        clean[k] = v;
+      }
+    });
+    return clean;
+  }
+  window.pruneOldAnomalies = pruneOldAnomalies;
   cloneEquipePayload = function(src) {
     if (!src) return src;
     const copy = JSON.parse(JSON.stringify(src));
@@ -526,6 +539,9 @@
       delete copy.perfImportTs;
       if (Array.isArray(copy.tracabilite)) {
         copy.tracabilite = purgeTracabilite3Days(copy.tracabilite);
+      }
+      if (copy.anomaliesPointees && typeof copy.anomaliesPointees === 'object') {
+        copy.anomaliesPointees = pruneOldAnomalies(copy.anomaliesPointees);
       }
     }
     return copy;
@@ -604,22 +620,20 @@
       const remoteGlobalTs = remote._localTs || (remote._last_edited_at ? new Date(remote._last_edited_at).getTime() : 0);
 
       for (const key of allKeys) {
-        if (listName === 'dispo') {
-          const uKey = (key || '').trim().toUpperCase();
-          if (allDeletedTrucks.has(uKey)) {
-            continue; // Camion explicitement supprimé : NE JAMAIS RESSUSCITER
-          }
-          // ANTI-DOUBLON INTER-ÉQUIPES : Ne jamais ressusciter un camion présent dans une autre équipe
-          if (remoteItem && !localItem) {
-            const inOtherTeam = ['A1','A2','B1','B2','C1','C2','D1','D2'].some(oe => {
-              const odb = window['DB_' + oe];
-              return odb && Array.isArray(odb.dispo) && odb.dispo.some(d => (d.v||'').trim().toUpperCase() === uKey);
-            });
-            if (inOtherTeam) continue;
-          }
-        }
         const localItem = localMap.get(key);
         const remoteItem = remoteMap.get(key);
+        const uKey = (key || '').trim().toUpperCase();
+        if ((listName === 'dispo' || listName === 'equip' || listName === 'odo') && allDeletedTrucks.has(uKey)) {
+          continue; // Camion explicitement supprimé ou transféré : NE JAMAIS RESSUSCITER
+        }
+        if (listName === 'dispo' && remoteItem && !localItem) {
+          // ANTI-DOUBLON INTER-ÉQUIPES : Ne jamais ressusciter un camion présent dans une autre équipe
+          const inOtherTeam = ['A1','A2','B1','B2','C1','C2','D1','D2'].some(oe => {
+            const odb = window['DB_' + oe];
+            return odb && Array.isArray(odb.dispo) && odb.dispo.some(d => (d.v||'').trim().toUpperCase() === uKey);
+          });
+          if (inOtherTeam) continue;
+        }
 
         if (localItem && remoteItem) {
           if (isRecordBeingEdited(key, listName)) {
@@ -833,13 +847,11 @@
     const localHasDispo = currentLocal && Array.isArray(currentLocal.dispo) && currentLocal.dispo.length > 0;
     const remoteHasDispo = src && Array.isArray(src.dispo) && src.dispo.length > 0;
 
-    // Si le local a des données et qu'il est plus récent ou en attente d'envoi : protéger le local
+    // Si le local a des données récentes ou en attente : fusionner intelligemment avec le Cloud entrant
     if (localHasDispo && (hasPending || (localTs > 0 && localTs > remoteTs))) {
-      console.warn(`[ANTI-ÉCRASEMENT applyEquipeData] Paquet Cloud ${eq} (${new Date(remoteTs).toLocaleTimeString()}) rejeté : version locale plus récente (${new Date(localTs).toLocaleTimeString()}) ou en attente.`);
-      if (typeof supabaseUpsertTeam === 'function' && navigator.onLine) {
-        setTimeout(() => supabaseUpsertTeam(eq, currentLocal, true), 1000);
-      }
-      return;
+      console.log(`[SYNCHRO applyEquipeData] Fusion intelligente Cloud ${eq} avec état local.`);
+      const baseData = (window._baseCloudDB && window._baseCloudDB[eq]) ? window._baseCloudDB[eq] : null;
+      src = smartMergePayloads(baseData, src, currentLocal);
     }
 
     _initialCloudLoadCompleted[eq] = true;
@@ -975,6 +987,7 @@
       window.checkPointageRequired();
     }
   }
+  window.applyEquipeData = applyEquipeData;
 
   window.refreshActiveEquipeFromCache = function(showBadge = true) {
     const eq = getCurrentEquipe();
@@ -1114,9 +1127,19 @@
         }
       }
 
-      // CHARGEMENT ULTRA-RAPIDE : Équipes opérationnelles (~60 Ko au lieu de 1 500 Ko)
-      const { data, error } = await supabase.from('numiplan_teams').select('*').in('team', ['A1','A2','B1','B2','C1','C2','D1','D2','SHARIK_EDITS']);
+      // CHARGEMENT ULTRA-RAPIDE ET CIBLÉ : ne charge que les équipes autorisées (économie Egress)
+      const _sessLockInit = sessionStorage.getItem('numiplan_team_lock') || '';
+      const _uRoleInit = (sessionStorage.getItem('numiplan_user_role') || '').toLowerCase();
+      let _teamsToFetch = ['A1','A2','B1','B2','C1','C2','D1','D2','SHARIK_EDITS'];
+      if (_sessLockInit && _sessLockInit !== 'ALL' && _sessLockInit !== '*' && _sessLockInit !== 'ADMIN' && _sessLockInit !== 'DIR' && _sessLockInit !== 'BL' && _uRoleInit !== 'admin') {
+        const _allowedInit = (typeof window.expandTeamLockList === 'function') ? window.expandTeamLockList(_sessLockInit) : [_sessLockInit];
+        if (_allowedInit.length > 0) {
+          _teamsToFetch = [...new Set([..._allowedInit, 'SHARIK_EDITS'])];
+        }
+      }
+      const { data, error } = await supabase.from('numiplan_teams').select('*').in('team', _teamsToFetch);
       if (error) throw error;
+      window._initialTeamsLoadedOnce = true;
       
       if (data) {
         const currentEq = getCurrentEquipe();
@@ -1233,30 +1256,98 @@
         }
         loadGlobalDispoForExtensions();
         if (typeof alignOdoWeeksGlobal === 'function') alignOdoWeeksGlobal();
-        // CHARGEMENT ULTRA-LÉGER DU RAC PAR CAMION (~15 Ko)
-        try {
-          const { data: racRows } = await supabase.from('np_weekly_rac').select('*');
-          if (racRows && racRows.length) {
+        // CHARGEMENT ULTRA-LÉGER DES KM EXPLOITATION DEPUIS VOYAGES & SEGMENTS (np_segments_erp ~25 Ko)
+        window.loadSegmentsKmExplForRac = async function() {
+          try {
+            let segs = [];
+            let from = 0;
+            while (true) {
+              const { data, error } = await supabase.from('np_segments_erp').select('tracteur, date, km_expl').range(from, from + 999);
+              if (error || !data || data.length === 0) break;
+              segs = segs.concat(data);
+              if (data.length < 1000) break;
+              from += 1000;
+            }
+            const normP = s => String(s || '').replace(/[\r\n\s\-]/g, '').toUpperCase();
+            window._SEGMENTS_KM_EXPL_LIST = [];
+            const kmByPlate = {};
+            const kmByPlateNoZ = {};
+            let minDt = '', maxDt = '';
+            segs.forEach(s => {
+              const p = normP(s.tracteur);
+              const km = Number(s.km_expl || 0);
+              const dt = String(s.date || '').substring(0, 10);
+              if (dt) {
+                if (!minDt || dt < minDt) minDt = dt;
+                if (!maxDt || dt > maxDt) maxDt = dt;
+              }
+              if (p && km > 0) {
+                const noZ = p.replace(/^0+/, '');
+                window._SEGMENTS_KM_EXPL_LIST.push({ plate: p, plateNoZero: noZ, date: dt, km });
+                kmByPlate[p] = (kmByPlate[p] || 0) + km;
+                if (noZ) kmByPlateNoZ[noZ] = (kmByPlateNoZ[noZ] || 0) + km;
+              }
+            });
+            window._SEGMENTS_KM_DATE_RANGE = { min: minDt, max: maxDt };
+
+            // Construire _WEEKLY_RAC_MAP à partir de km_expl (Segments) / delta odomètre
             window._WEEKLY_RAC_MAP = {};
+            const EQUIPES = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'];
             let tFact = 0, tEcart = 0;
-            racRows.forEach(r => {
-              const p = String(r.plate || '').replace(/[\r\n\s\-]/g, '').toUpperCase();
-              if (p) window._WEEKLY_RAC_MAP[p] = r;
-              const noZ = p.replace(/^0+/, '');
-              if (noZ) window._WEEKLY_RAC_MAP[noZ] = r;
-              tFact += Number(r.facture || 0);
-              tEcart += Number(r.ecart || 0);
+            const seenPlates = new Set();
+            EQUIPES.forEach(eq => {
+              const db = (eq === getCurrentEquipe() && typeof window.DB !== 'undefined') ? window.DB : window['DB_' + eq];
+              if (!db || !Array.isArray(db.odo)) return;
+              const wks = Array.isArray(db.odo_weeks) ? db.odo_weeks : [];
+              db.odo.forEach(o => {
+                const p = normP(o && o.v);
+                if (!p || seenPlates.has(p)) return;
+                seenPlates.add(p);
+                const noZ = p.replace(/^0+/, '');
+                const fact = kmByPlate[p] !== undefined ? kmByPlate[p] : ((noZ && kmByPlateNoZ[noZ] !== undefined) ? kmByPlateNoZ[noZ] : 0);
+                // Delta odomètre sur les relevés couvrant la période des segments (ou les 2 derniers relevés valides)
+                const vals = Array.isArray(o.vals) ? o.vals : [];
+                let validPeriod = [];
+                if (minDt && wks.length) {
+                  // Inclure la dernière lecture <= minDt comme point de départ + toutes les lectures >= minDt
+                  let startIdx = -1;
+                  for (let i = 0; i < wks.length; i++) {
+                    const num = parseFloat(vals[i]);
+                    if (!isNaN(num) && num > 1000 && wks[i] <= minDt) startIdx = i;
+                  }
+                  if (startIdx >= 0) validPeriod.push(parseFloat(vals[startIdx]));
+                  for (let i = 0; i < wks.length; i++) {
+                    const num = parseFloat(vals[i]);
+                    if (!isNaN(num) && num > 1000 && wks[i] > minDt) validPeriod.push(num);
+                  }
+                }
+                if (validPeriod.length < 2) {
+                  const allValid = vals.map(x => parseFloat(x)).filter(x => !isNaN(x) && x > 1000);
+                  if (allValid.length >= 2) validPeriod = allValid.slice(-2);
+                }
+                let ecart = 0;
+                if (validPeriod.length >= 2) {
+                  const d = validPeriod[validPeriod.length - 1] - validPeriod[0];
+                  if (d > 0 && d <= 50000) ecart = d;
+                }
+                const racPct = (ecart > 0 && fact > 0) ? (fact / ecart) * 100 : 0;
+                const rec = { plate: p, raw_plate: o.v, team: eq, facture: fact, ecart, rac_pct: racPct };
+                window._WEEKLY_RAC_MAP[p] = rec;
+                if (noZ) window._WEEKLY_RAC_MAP[noZ] = rec;
+                if (ecart > 0 && fact > 0) { tFact += fact; tEcart += ecart; }
+              });
             });
             const gRac = tEcart > 0 ? (tFact / tEcart) * 100 : 0;
             const badge = document.getElementById('cnt-weekly');
-            if (badge) {
+            if (badge && gRac > 0) {
               badge.textContent = `${gRac.toFixed(0)}%`;
               badge.style.background = '#f59e0b';
             }
+          } catch (segErr) {
+            console.warn('Chargement np_segments_erp pour KM Facturé/RAC:', segErr);
           }
-        } catch (racErr) {
-          console.warn('Chargement np_weekly_rac:', racErr);
-        }
+        };
+        await window.loadSegmentsKmExplForRac();
 
         if (typeof updateHeaderRAC === 'function') updateHeaderRAC();
   if (typeof renderDispo === 'function' && document.getElementById('page-dispo')?.classList.contains('active')) renderDispo();
@@ -1292,37 +1383,36 @@
   function reconnectRealtimeChannel(force = false) {
     const currentAuthed = sessionStorage.getItem('numiplan_auth') === 'ok';
     if (currentAuthed) {
-      if (force && window.realtimeChannel) {
+      const targetTeam = (typeof getCurrentEquipe === 'function' ? getCurrentEquipe() : 'A1') || 'A1';
+      if (window.realtimeChannel && !force && window._realtimeSubscribedTeam === targetTeam) {
+        return;
+      }
+      if (window.realtimeChannel) {
         try {
           supabase.removeChannel(window.realtimeChannel);
         } catch(e) {}
         window.realtimeChannel = null;
       }
       if (!window.realtimeChannel) {
+        window._realtimeSubscribedTeam = targetTeam;
         window.realtimeChannel = supabase
-          .channel('supabase-realtime-teams')
+          .channel('supabase-realtime-team-' + targetTeam)
           .on(
             'postgres_changes',
-            { event: '*', schema: 'public', table: 'numiplan_teams' },
+            { event: '*', schema: 'public', table: 'numiplan_teams', filter: 'team=eq.' + targetTeam },
             async payload => {
               if (payload.new && payload.new.team) {
                 const eq = payload.new.team; if (/^[ABCD]$/.test(eq)) return;
                 const data = payload.new.payload;
                 if (eq === 'SHARIK_EDITS') {
-                  // Ignorer l'écho Supabase si une sauvegarde locale vient d'être faite (< 5 secondes)
-                  // pour éviter la race condition qui réécrase les modifications en cours
                   const timeSinceLocalSave = Date.now() - (window._lastSharikLocalSaveTs || 0);
-                  if (timeSinceLocalSave < 5000) {
-                    console.log('[SHARIK_EDITS] Écho Supabase ignoré (sauvegarde locale récente:', timeSinceLocalSave, 'ms)');
-                    return;
-                  }
+                  if (timeSinceLocalSave < 5000) return;
                   Object.keys(window._ADMIN_SHARIK_CUSTOM_EDITS).forEach(k => delete window._ADMIN_SHARIK_CUSTOM_EDITS[k]);
                   Object.assign(window._ADMIN_SHARIK_CUSTOM_EDITS, data || {});
                   localStorage.setItem('numiplan_admin_sharik_custom_edits', JSON.stringify(window._ADMIN_SHARIK_CUSTOM_EDITS));
                   if (typeof renderAdminEntreesSorties === 'function') renderAdminEntreesSorties();
                 } else {
                   // ── FILTRE ANTI-ÉCHO SÉCURISÉ POUR LES ÉQUIPES ──
-                  // 1) Si ce paquet provient de notre propre fenêtre (client ID unique) : ignorer immédiatement !
                   if (data && data._clientId && data._clientId === window._NUMIPLAN_CLIENT_ID) {
                     console.log(`[Realtime ${eq}] Écho Supabase ignoré (notre propre client ID : ${data._clientId})`);
                     return;
@@ -1333,17 +1423,13 @@
                   const myUser = (sessionStorage.getItem('numiplan_username') || '').toUpperCase().trim();
                   const remoteUser = (data && data._last_edited_by ? String(data._last_edited_by) : '').toUpperCase().trim();
                   
-                  // 2) Si ce paquet provient d'une sauvegarde locale récente du MÊME utilisateur (< 3s) : ignorer l'écho
                   if (timeSinceSave < 3000 && remoteUser && myUser && remoteUser === myUser) {
                     console.log(`[Realtime ${eq}] Écho Supabase ignoré (sauvegarde locale récente par ${remoteUser})`);
                     return;
                   }
 
-                  // Enregistrer le timestamp cloud reçu
                   if (!window._lastCloudTs) window._lastCloudTs = {};
                   window._lastCloudTs[eq] = (data && data._localTs) || Date.now();
-
-                  // Vraie mise à jour distante issue d'un autre collaborateur
                   window._lastRemoteUpdateBadge = true;
 
                   _fbLoaded[eq] = true;
@@ -1354,51 +1440,59 @@
                   applyEquipeData(eq, data);
                   if (typeof populateLoginUserDropdown === 'function') populateLoginUserDropdown();
                   if (typeof alignOdoWeeksGlobal === 'function') alignOdoWeeksGlobal();
-                  // CHARGEMENT ULTRA-LÉGER DU RAC PAR CAMION (~15 Ko)
-        try {
-          const { data: racRows } = await supabase.from('np_weekly_rac').select('*');
-          if (racRows && racRows.length) {
-            window._WEEKLY_RAC_MAP = {};
-            let tFact = 0, tEcart = 0;
-            racRows.forEach(r => {
-              const p = String(r.plate || '').replace(/[\r\n\s\-]/g, '').toUpperCase();
-              if (p) window._WEEKLY_RAC_MAP[p] = r;
-              const noZ = p.replace(/^0+/, '');
-              if (noZ) window._WEEKLY_RAC_MAP[noZ] = r;
-              tFact += Number(r.facture || 0);
-              tEcart += Number(r.ecart || 0);
-            });
-            const gRac = tEcart > 0 ? (tFact / tEcart) * 100 : 0;
-            const badge = document.getElementById('cnt-weekly');
-            if (badge) {
-              badge.textContent = `${gRac.toFixed(0)}%`;
-              badge.style.background = '#f59e0b';
-            }
-          }
-        } catch (racErr) {
-          console.warn('Chargement np_weekly_rac:', racErr);
-        }
+                  // Charger les KM Exploitation (Voyages & Segments) UNE SEULE FOIS par session
+                  if (!window._WEEKLY_RAC_MAP || Object.keys(window._WEEKLY_RAC_MAP).length === 0) {
+                    if (typeof window.loadSegmentsKmExplForRac === 'function') {
+                      await window.loadSegmentsKmExplForRac();
+                    }
+                  }
 
-        if (typeof updateHeaderRAC === 'function') updateHeaderRAC();
-  if (typeof renderDispo === 'function' && document.getElementById('page-dispo')?.classList.contains('active')) renderDispo();
+                  if (typeof updateHeaderRAC === 'function') updateHeaderRAC();
+                  if (typeof renderDispo === 'function' && document.getElementById('page-dispo')?.classList.contains('active')) renderDispo();
                 }
               }
             }
           )
           .subscribe((status) => {
             if (status === 'SUBSCRIBED') {
-              console.log("Supabase Realtime Channel connected!");
-              loadInitialTeams();
+              console.log(`Supabase Realtime Channel connected for team ${targetTeam}!`);
+              if (!window._initialTeamsLoadedOnce) {
+                loadInitialTeams();
+              }
             } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
               console.warn(`[Realtime] Canal interrompu (${status}), tentative de reconnexion...`);
               setTimeout(() => {
-                if (navigator.onLine) reconnectRealtimeChannel(true);
-              }, 3000);
+                if (navigator.onLine && !document.hidden) reconnectRealtimeChannel(true);
+              }, 5000);
             }
           });
       }
 
-      // Canal Realtime dédié aux alertes POI et Visites pour affichage instantané sur TOUS les écrans (< 100ms)
+      // Helper anti-rafale pour éviter 30 appels checkPoiAlerts() lors d'une synchro GPS
+      // Fonctionne MÊME si l'onglet est en arrière-plan (uniquement sur vrai événement Realtime = 0 surcoût de polling)
+      if (!window.scheduleCheckPoiAlerts) {
+        window.scheduleCheckPoiAlerts = function(delayMs = 5000) {
+          if (window._poiRealtimeDebounce) clearTimeout(window._poiRealtimeDebounce);
+          window._poiRealtimeDebounce = setTimeout(() => {
+            if (typeof checkPoiAlerts === 'function') {
+              checkPoiAlerts();
+            }
+          }, delayMs);
+        };
+      }
+      if (!window._poiVisibilityListenerBound) {
+        window._poiVisibilityListenerBound = true;
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden && sessionStorage.getItem('numiplan_auth') === 'ok') {
+            const elapsed = Date.now() - (window._lastPoiAlertCheckTs || 0);
+            if (elapsed > 300000 && typeof checkPoiAlerts === 'function') {
+              checkPoiAlerts();
+            }
+          }
+        });
+      }
+
+      // Canal Realtime dédié aux alertes POI et Visites (anti-rafale 5s)
       if (!window.realtimePoiChannel) {
         window.realtimePoiChannel = supabase
           .channel('supabase-realtime-poi-alerts')
@@ -1406,10 +1500,7 @@
             'postgres_changes',
             { event: '*', schema: 'public', table: 'np_poi_visits' },
             payload => {
-              console.log("⚡ [Realtime] Événement visite POI détecté en direct :", payload);
-              if (typeof checkPoiAlerts === 'function') {
-                checkPoiAlerts();
-              }
+              window.scheduleCheckPoiAlerts(5000);
             }
           )
           .on(
@@ -1418,7 +1509,7 @@
             e => {
               console.log("🚨 [Realtime Broadcast] Alerte Blacklist reçue :", e.payload);
               if (e.payload) {
-                if (!isRegistreOrDirectionSession()) showBlacklistAlertModal(e.payload.truck, e.payload.client, e.payload.time, e.payload.team, e.payload.driver);
+                if (!isRegistreOrDirectionSession()) showBlacklistAlertModal(e.payload.truck, e.payload.client, e.payload.time, e.payload.team, e.payload.driver, true);
               }
             }
           )
@@ -1429,15 +1520,15 @@
           });
       }
 
+      // Canal Realtime filtré UNIQUEMENT sur type=eq.GPS_SYNC (ne reçoit plus les autres actions)
       if (!window.realtimeTracabiliteChannel) {
         window.realtimeTracabiliteChannel = supabase
-          .channel('supabase-realtime-tracabilite')
+          .channel('supabase-realtime-tracabilite-gps')
           .on(
             'postgres_changes',
-            { event: 'INSERT', schema: 'public', table: 'np_tracabilite' },
+            { event: 'INSERT', schema: 'public', table: 'np_tracabilite', filter: 'type=eq.GPS_SYNC' },
             payload => {
               if (payload.new && payload.new.type === 'GPS_SYNC') {
-                console.log("⚡ [Realtime] Synchro GPS détectée :", payload.new);
                 if (payload.new.target === 'IdeGPS') {
                   window._gpsSyncIdenetToday = true;
                 } else if (payload.new.target === 'Geoloc.dz') {
@@ -1446,8 +1537,8 @@
                 if (typeof checkPointageRequired === 'function') {
                   checkPointageRequired();
                 }
-                if (typeof window.syncLiveGpsFromNpDispo === 'function') {
-                  window.syncLiveGpsFromNpDispo();
+                if (typeof window.scheduleCheckPoiAlerts === 'function') {
+                  window.scheduleCheckPoiAlerts(3000);
                 }
               }
             }
@@ -1661,8 +1752,8 @@
             let key = cItem[keyProp];
             if (!key) { finalArr.push(cItem); continue; }
             const uKey = (key || '').trim().toUpperCase();
-            if (arrName === 'dispo' && allDeletedTrucks.has(uKey)) {
-                continue; // Camion supprimé : NE JAMAIS RESSUSCITER
+            if ((arrName === 'dispo' || arrName === 'equip' || arrName === 'odo') && allDeletedTrucks.has(uKey)) {
+                continue; // Camion supprimé ou transféré hors équipe : NE JAMAIS RESSUSCITER
             }
             if (arrName === 'cspc' && (allDeletedCspc.has(uKey) || Array.from(allDeletedCspc).some(d => sameVehicule(d, uKey)))) {
                 continue; // CSPC supprimé : NE JAMAIS RESSUSCITER
@@ -1784,7 +1875,7 @@
         for (let [key, lItem] of localMap.entries()) {
             if (key) {
                 const uKey = key.trim().toUpperCase();
-                if (arrName === 'dispo' && allDeletedTrucks.has(uKey)) continue;
+                if ((arrName === 'dispo' || arrName === 'equip' || arrName === 'odo') && allDeletedTrucks.has(uKey)) continue;
                 if (arrName === 'cspc' && (allDeletedCspc.has(uKey) || Array.from(allDeletedCspc).some(d => sameVehicule(d, uKey)))) continue;
                 if (arrName === 'odo') {
                     const lVals = new Array(mergedWeeks.length).fill(null);
@@ -2104,17 +2195,19 @@
     if (typeof ensureSupabaseAuth === 'function') {
       await ensureSupabaseAuth();
     }
-    // OCC Smart Merge
+    // OCC Smart Merge ULTRA-LÉGER : ne lit que _localTs (20 octets au lieu de 500 Ko !)
     if (window._lastCloudTs && window._lastCloudTs[eq]) {
       try {
-        const { data: checkData, error: checkError } = await supabase.from('numiplan_teams').select('payload').eq('team', eq).single();
-        if (!checkError && checkData && checkData.payload && checkData.payload._localTs) {
-          if (checkData.payload._localTs > window._lastCloudTs[eq]) {
+        const { data: tsCheck, error: tsErr } = await supabase.from('numiplan_teams').select('ts:payload->_localTs').eq('team', eq).single();
+        const remoteTsVal = tsCheck && tsCheck.ts ? Number(tsCheck.ts) : 0;
+        if (!tsErr && remoteTsVal > window._lastCloudTs[eq]) {
+          // Vraie collision détectée : on charge alors seulement le payload pour fusionner
+          const { data: checkData, error: checkError } = await supabase.from('numiplan_teams').select('payload').eq('team', eq).single();
+          if (!checkError && checkData && checkData.payload) {
             console.warn(`[OCC] Collision évitée par Fusion Intelligente !`);
             const baseData = (window._baseCloudDB && window._baseCloudDB[eq]) ? window._baseCloudDB[eq] : null;
             payloadToSave = smartMergePayloads(baseData, checkData.payload, payload);
-            payloadToSave._localTs = Date.now(); // New timestamp for the merged payload
-            // Mettre à jour l'UI locale pour refléter la fusion !
+            payloadToSave._localTs = Date.now();
             applyEquipeData(eq, payloadToSave);
           }
         }
@@ -3499,7 +3592,7 @@ function doLogout() {
     <button id="theme-toggle-btn" onclick="toggleTheme()" class="date-badge" style="cursor:pointer; font-weight:700; display:flex; align-items:center; justify-content:center; gap:6px; transition:all 0.2s" title="Basculer le mode Sombre / Clair">
       🌓 Mode
     </button>
-    <a href="javascript:(async()=>{const SUPABASE_URL='https://mfljrozyxyfkymzlnsmt.supabase.co';const SUPABASE_KEY='sb_publishable_sMb9uHOr4gpyqmZGrkY-YQ_z90TgNAB';const today=new Date().toISOString().split('T')[0];const syncIso=new Date().toISOString();const normPlate=(s)=>(s||'').replace(/[^A-Z0-9]/gi,'').toUpperCase();try{const isIdeGps=window.location.hostname.includes('idegps.com');const isGeolocDz=window.location.hostname.includes('geoloc.dz');if(!(isIdeGps||isGeolocDz)){alert('❌ Veuillez ouvrir idegps.com/map ou web3.geoloc.dz');return;}let token=sessionStorage.getItem('numiplan_sb_token');let tokenExpiry=sessionStorage.getItem('numiplan_sb_token_expiry');if(!token||!tokenExpiry||Date.now()>parseInt(tokenExpiry)){console.log('🔑 Auth Supabase...');const loginRes=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'apikey':SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({email:'admin@sharik.numilog.com',password:'Sharik@admin'})});if(!loginRes.ok){const errText=await loginRes.text();if(loginRes.status===429||errText.includes('rate_limit')){throw new Error('Limite de connexions Supabase atteinte (Rate Limit). Veuillez patienter 5 minutes.');}throw new Error('Auth Supabase echouee: '+errText);}const loginData=await loginRes.json();token=loginData.access_token;sessionStorage.setItem('numiplan_sb_token',token);sessionStorage.setItem('numiplan_sb_token_expiry',(Date.now()+3500000).toString());}const supabaseHeaders={'apikey':SUPABASE_KEY,'Authorization':'Bearer '+token,'Content-Type':'application/json'};let fleet=[];let providerName='';if(isIdeGps){providerName='IdeGPS';const params=new URLSearchParams();params.append('driver','1');params.append('user_name',window.mData?.user_name||'K.LAHOUEL');params.append('gps_ids',Object.keys(window.mData?.cars||{}).join(','));const gpsRes=await fetch('https://idegps.com/api/map/position',{method:'POST',body:params});if(!gpsRes.ok)throw new Error('Votre session IdeGPS a expiree. Veuillez vous reconnecter sur le site.');const gpsText=await gpsRes.text();if(gpsText.trim().startsWith('<'))throw new Error('Votre session IdeGPS a expiree.');const result=JSON.parse(gpsText);fleet=(result.fleet||[]).map(car=>{const p=car.position||{};const rawLat=p.LAT??p.latitude??p.lat??null;const rawLng=p.LNG??p.longitude??p.lng??p.LON??p.lon??null;const rawSp=p.SPEED??p.speed??p.vitesse??car.speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;const lat=(rawLat!==null&&rawLat!=='')?parseFloat(rawLat):null;const lng=(rawLng!==null&&rawLng!=='')?parseFloat(rawLng):null;return{immat:(car.gps_alias||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});if(window.mData?window.mData.pois:false){console.log('💾 Synchro POI IdeGPS...');const poisRaw=Object.values(window.mData.pois);const poiList=poisRaw.map(poi=>{if(poi.points?poi.points.length>=2:false){let sumLat=0,sumLng=0,count=0;for(let i=0;poi.points.length>i;i+=2){sumLng+=poi.points[i];sumLat+=poi.points[i+1];count++;}if(count>0){return{name:(poi.name||poi.description||'').trim(),lat:sumLat/count,lng:sumLng/count,radius:Math.max(poi.buffer?parseFloat(poi.buffer):300,200)};}}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){const resPoi=await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});if(!resPoi.ok){const errText=await resPoi.text();throw new Error('Synchro POI echouee: '+errText);}} } } else if(isGeolocDz){providerName='Geoloc.dz';const apiToken=localStorage.getItem('api_token')||sessionStorage.getItem('api_token')||'';const authHeader=apiToken.startsWith('Bearer ')?apiToken:'Bearer '+apiToken;const xsrfCookie=document.cookie.split('; ').find(row=>row.startsWith('XSRF-TOKEN='));const xsrfToken=xsrfCookie?decodeURIComponent(xsrfCookie.split('=')[1]):'';const res=await fetch('/geoBackend/api/floot/getFloot',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({groupes:'[902,924,905]',recherche:'',details:0})});if(!res.ok)throw new Error('Votre session Geoloc.dz a expiree.');const resText=await res.text();if(resText.trim().startsWith('<'))throw new Error('Votre session Geoloc.dz a expiree.');const result=JSON.parse(resText);fleet=(result.data||[]).map(car=>{const lat=car.latitude?parseFloat(car.latitude):null;const lng=car.longitude?parseFloat(car.longitude):null;const rawSp=car.vitesse??car.speed??car.vitesse_kmh??car.last_speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;return{immat:(car.matricule||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});try{const poiRes=await fetch('/geoBackend/api/point/getInterestingPoints',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({recherche:'',details:1})});if(poiRes.ok){const poiText=await poiRes.text();if(!poiText.trim().startsWith('<')){const poiResult=JSON.parse(poiText);const poiData=poiResult.data?poiResult.data:poiResult;const poiList=poiData.map(poi=>{if(poi.point_latitude!==null?poi.point_longitude!==null:false){return{name:(poi.point_designation||'').trim(),lat:parseFloat(poi.point_latitude),lng:parseFloat(poi.point_longitude),radius:Math.max(poi.point_radius?parseFloat(poi.point_radius):300,200)};}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});}}}}catch(e){console.error(e);} } console.log('Reçu '+fleet.length+' camions.');const dispoRes=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?select=v',{headers:supabaseHeaders});if(!dispoRes.ok)throw new Error('Impossible de lire la liste des camions Numiplan');const dbDispos=await dispoRes.json();const activeTrucks={};dbDispos.forEach(row=>{const vRaw=(row.v||'').trim();const vNorm=normPlate(vRaw);if(vNorm)activeTrucks[vNorm]=vRaw;});let updatedCount=0;for(const car of fleet){const cNorm=normPlate(car.immat);const targetV=cNorm?activeTrucks[cNorm]:null;if(!targetV)continue;const hasGPSData=!(car.lat===null||car.lng===null);updatedCount++;const resDispo=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?v=eq.'+encodeURIComponent(targetV),{method:'PATCH',headers:supabaseHeaders,body:JSON.stringify({geoloc:hasGPSData?'ON':'OFF',geoloc_date:car.gps_date||today,lat:car.lat,lng:car.lng})});if(!resDispo.ok){const errText=await resDispo.text();throw new Error('Synchro np_dispo '+targetV+' echouee: '+errText);}}try{const teams=['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'];const logs=teams.map(t=>({team:t,timestamp:String(Date.now()),type:'GPS_SYNC',target:providerName,user_login:'bookmarklet',detail:{provider:providerName,updated_count:updatedCount,fleet_speeds:fleet.reduce((acc,c)=>{if(c.immat){acc[c.immat]={speed:c.speed,lat:c.lat,lng:c.lng,gps_date:c.gps_date};}return acc;},{})}}));await fetch(SUPABASE_URL+'/rest/v1/np_tracabilite',{method:'POST',headers:supabaseHeaders,body:JSON.stringify(logs)});}catch(eLog){console.error(eLog);}const timeStr=new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});try{let b=document.getElementById('numiplan-gps-banner');if(!b){b=document.createElement('div');b.id='numiplan-gps-banner';b.style.cssText='position:fixed;top:15px;right:15px;z-index:9999999;background:#0f172a;color:#22c55e;border:2px solid #22c55e;border-radius:10px;padding:12px 20px;font-family:sans-serif;font-size:13px;font-weight:700;box-shadow:0 8px 30px rgba(0,0,0,0.6);';document.body.appendChild(b);}b.innerHTML='🛰️ Synchro '+providerName+' Active ('+updatedCount+' camions mis à jour à '+timeStr+')';}catch(eB){}alert('✅ Synchronisation '+providerName+' réussie ! '+updatedCount+' camions actifs mis à jour sur '+fleet.length+' trouvés à '+timeStr+'.');}catch(err){alert('❌ ' + err.message);}})();" class="date-badge" style="cursor:pointer; font-weight:700; text-decoration:none; display:flex; align-items:center; justify-content:center; gap:6px; transition:all 0.2s; background:var(--bg3); border:1px solid var(--border); color:var(--txt);" title="Glissez ce bouton vers votre barre de favoris Chrome pour installer la synchro GPS">
+    <a href="javascript:(async()=>{const SUPABASE_URL='https://mfljrozyxyfkymzlnsmt.supabase.co';const SUPABASE_KEY='sb_publishable_sMb9uHOr4gpyqmZGrkY-YQ_z90TgNAB';const today=new Date().toISOString().split('T')[0];const syncIso=new Date().toISOString();const normPlate=(s)=>(s||'').replace(/[^A-Z0-9]/gi,'').toUpperCase();try{const isIdeGps=window.location.hostname.includes('idegps.com');const isGeolocDz=window.location.hostname.includes('geoloc.dz');if(!(isIdeGps||isGeolocDz)){alert('❌ Veuillez ouvrir idegps.com/map ou web3.geoloc.dz');return;}let token=sessionStorage.getItem('numiplan_sb_token');let tokenExpiry=sessionStorage.getItem('numiplan_sb_token_expiry');if(!token||!tokenExpiry||Date.now()>parseInt(tokenExpiry)){console.log('🔑 Auth Supabase...');const loginRes=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'apikey':SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({email:'admin@sharik.numilog.com',password:'Sharik@admin'})});if(!loginRes.ok){const errText=await loginRes.text();if(loginRes.status===429||errText.includes('rate_limit')){throw new Error('Limite de connexions Supabase atteinte (Rate Limit). Veuillez patienter 5 minutes.');}throw new Error('Auth Supabase echouee: '+errText);}const loginData=await loginRes.json();token=loginData.access_token;sessionStorage.setItem('numiplan_sb_token',token);sessionStorage.setItem('numiplan_sb_token_expiry',(Date.now()+3500000).toString());}const supabaseHeaders={'apikey':SUPABASE_KEY,'Authorization':'Bearer '+token,'Content-Type':'application/json'};let fleet=[];let providerName='';if(isIdeGps){providerName='IdeGPS';const params=new URLSearchParams();params.append('driver','1');params.append('user_name',window.mData?.user_name||'K.LAHOUEL');params.append('gps_ids',Object.keys(window.mData?.cars||{}).join(','));const gpsRes=await fetch('https://idegps.com/api/map/position',{method:'POST',body:params});if(!gpsRes.ok)throw new Error('Votre session IdeGPS a expiree. Veuillez vous reconnecter sur le site.');const gpsText=await gpsRes.text();if(gpsText.trim().startsWith('<'))throw new Error('Votre session IdeGPS a expiree.');const result=JSON.parse(gpsText);fleet=(result.fleet||[]).map(car=>{const p=car.position||{};const rawLat=p.LAT??p.latitude??p.lat??null;const rawLng=p.LNG??p.longitude??p.lng??p.LON??p.lon??null;const rawSp=p.SPEED??p.speed??p.vitesse??car.speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;const lat=(rawLat!==null&&rawLat!=='')?parseFloat(rawLat):null;const lng=(rawLng!==null&&rawLng!=='')?parseFloat(rawLng):null;return{immat:(car.gps_alias||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});if(window.mData?window.mData.pois:false){console.log('💾 Synchro POI IdeGPS...');const poisRaw=Object.values(window.mData.pois);const poiList=poisRaw.map(poi=>{if(poi.points?poi.points.length>=2:false){let sumLat=0,sumLng=0,count=0;for(let i=0;poi.points.length>i;i+=2){sumLng+=poi.points[i];sumLat+=poi.points[i+1];count++;}if(count>0){return{name:(poi.name||poi.description||'').trim(),lat:sumLat/count,lng:sumLng/count,radius:Math.max(poi.buffer?parseFloat(poi.buffer):300,200)};}}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){const resPoi=await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});if(!resPoi.ok){const errText=await resPoi.text();throw new Error('Synchro POI echouee: '+errText);}} } } else if(isGeolocDz){providerName='Geoloc.dz';const apiToken=localStorage.getItem('api_token')||sessionStorage.getItem('api_token')||'';const authHeader=apiToken.startsWith('Bearer ')?apiToken:'Bearer '+apiToken;const xsrfCookie=document.cookie.split('; ').find(row=>row.startsWith('XSRF-TOKEN='));const xsrfToken=xsrfCookie?decodeURIComponent(xsrfCookie.split('=')[1]):'';const res=await fetch('/geoBackend/api/floot/getFloot',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({groupes:'[902,924,905]',recherche:'',details:0})});if(!res.ok)throw new Error('Votre session Geoloc.dz a expiree.');const resText=await res.text();if(resText.trim().startsWith('<'))throw new Error('Votre session Geoloc.dz a expiree.');const result=JSON.parse(resText);fleet=(result.data||[]).map(car=>{const lat=car.latitude?parseFloat(car.latitude):null;const lng=car.longitude?parseFloat(car.longitude):null;const rawSp=car.vitesse??car.speed??car.vitesse_kmh??car.last_speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;return{immat:(car.matricule||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});try{const poiRes=await fetch('/geoBackend/api/point/getInterestingPoints',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({recherche:'',details:1})});if(poiRes.ok){const poiText=await poiRes.text();if(!poiText.trim().startsWith('<')){const poiResult=JSON.parse(poiText);const poiData=poiResult.data?poiResult.data:poiResult;const poiList=poiData.map(poi=>{if(poi.point_latitude!==null?poi.point_longitude!==null:false){return{name:(poi.point_designation||'').trim(),lat:parseFloat(poi.point_latitude),lng:parseFloat(poi.point_longitude),radius:Math.max(poi.point_radius?parseFloat(poi.point_radius):300,200)};}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});}}}}catch(e){console.error(e);} } console.log('Reçu '+fleet.length+' camions.');const dispoRes=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?select=v',{headers:supabaseHeaders});if(!dispoRes.ok)throw new Error('Impossible de lire la liste des camions Numiplan');const dbDispos=await dispoRes.json();const activeTrucks={};dbDispos.forEach(row=>{const vRaw=(row.v||'').trim();const vNorm=normPlate(vRaw);if(vNorm)activeTrucks[vNorm]=vRaw;});let updatedCount=0;for(const car of fleet){const cNorm=normPlate(car.immat);const targetV=cNorm?activeTrucks[cNorm]:null;if(!targetV)continue;const hasGPSData=!(car.lat===null||car.lng===null);updatedCount++;const resDispo=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?v=eq.'+encodeURIComponent(targetV),{method:'PATCH',headers:supabaseHeaders,body:JSON.stringify({geoloc:hasGPSData?'ON':'OFF',geoloc_date:car.gps_date||today,lat:car.lat,lng:car.lng})});if(!resDispo.ok){const errText=await resDispo.text();throw new Error('Synchro np_dispo '+targetV+' echouee: '+errText);}}try{const logEntry=[{team:'ALL',timestamp:String(Date.now()),type:'GPS_SYNC',target:providerName,user_login:'bookmarklet',detail:{provider:providerName,updated_count:updatedCount,fleet_speeds:fleet.reduce((acc,c)=>{if(c.immat){acc[c.immat]={speed:c.speed,lat:c.lat,lng:c.lng,gps_date:c.gps_date};}return acc;},{})}}];await fetch(SUPABASE_URL+'/rest/v1/np_tracabilite',{method:'POST',headers:supabaseHeaders,body:JSON.stringify(logEntry)});}catch(eLog){console.error(eLog);}const timeStr=new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});try{let b=document.getElementById('numiplan-gps-banner');if(!b){b=document.createElement('div');b.id='numiplan-gps-banner';b.style.cssText='position:fixed;top:15px;right:15px;z-index:9999999;background:#0f172a;color:#22c55e;border:2px solid #22c55e;border-radius:10px;padding:12px 20px;font-family:sans-serif;font-size:13px;font-weight:700;box-shadow:0 8px 30px rgba(0,0,0,0.6);';document.body.appendChild(b);}b.innerHTML='🛰️ Synchro '+providerName+' Active ('+updatedCount+' camions mis à jour à '+timeStr+')';}catch(eB){}alert('✅ Synchronisation '+providerName+' réussie ! '+updatedCount+' camions actifs mis à jour sur '+fleet.length+' trouvés à '+timeStr+'.');}catch(err){alert('❌ ' + err.message);}})();" class="date-badge" style="cursor:pointer; font-weight:700; text-decoration:none; display:flex; align-items:center; justify-content:center; gap:6px; transition:all 0.2s; background:var(--bg3); border:1px solid var(--border); color:var(--txt);" title="Glissez ce bouton vers votre barre de favoris Chrome pour installer la synchro GPS">
       🛰️ Favori GPS
     </a>
   </div>
@@ -5712,7 +5805,7 @@ mark.hl { background: rgba(56,189,248,.25); color: var(--acc); border-radius: 3p
 
     <div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);border-radius:10px;padding:12px 16px;margin-bottom:20px;text-align:center;width:100%;box-sizing:border-box">
       <div style="font-size:11px;font-weight:700;color:#f59e0b;margin-bottom:8px">⭐ GLISSEZ CE BOUTON DANS VOTRE BARRE DE FAVORIS :</div>
-      <a href="javascript:(async()=>{const SUPABASE_URL='https://mfljrozyxyfkymzlnsmt.supabase.co';const SUPABASE_KEY='sb_publishable_sMb9uHOr4gpyqmZGrkY-YQ_z90TgNAB';const today=new Date().toISOString().split('T')[0];const syncIso=new Date().toISOString();const normPlate=(s)=>(s||'').replace(/[^A-Z0-9]/gi,'').toUpperCase();try{const isIdeGps=window.location.hostname.includes('idegps.com');const isGeolocDz=window.location.hostname.includes('geoloc.dz');if(!(isIdeGps||isGeolocDz)){alert('❌ Veuillez ouvrir idegps.com/map ou web3.geoloc.dz');return;}let token=sessionStorage.getItem('numiplan_sb_token');let tokenExpiry=sessionStorage.getItem('numiplan_sb_token_expiry');if(!token||!tokenExpiry||Date.now()>parseInt(tokenExpiry)){console.log('🔑 Auth Supabase...');const loginRes=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'apikey':SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({email:'admin@sharik.numilog.com',password:'Sharik@admin'})});if(!loginRes.ok){const errText=await loginRes.text();if(loginRes.status===429||errText.includes('rate_limit')){throw new Error('Limite de connexions Supabase atteinte (Rate Limit). Veuillez patienter 5 minutes.');}throw new Error('Auth Supabase echouee: '+errText);}const loginData=await loginRes.json();token=loginData.access_token;sessionStorage.setItem('numiplan_sb_token',token);sessionStorage.setItem('numiplan_sb_token_expiry',(Date.now()+3500000).toString());}const supabaseHeaders={'apikey':SUPABASE_KEY,'Authorization':'Bearer '+token,'Content-Type':'application/json'};let fleet=[];let providerName='';if(isIdeGps){providerName='IdeGPS';const params=new URLSearchParams();params.append('driver','1');params.append('user_name',window.mData?.user_name||'K.LAHOUEL');params.append('gps_ids',Object.keys(window.mData?.cars||{}).join(','));const gpsRes=await fetch('https://idegps.com/api/map/position',{method:'POST',body:params});if(!gpsRes.ok)throw new Error('Votre session IdeGPS a expiree. Veuillez vous reconnecter sur le site.');const gpsText=await gpsRes.text();if(gpsText.trim().startsWith('<'))throw new Error('Votre session IdeGPS a expiree.');const result=JSON.parse(gpsText);fleet=(result.fleet||[]).map(car=>{const p=car.position||{};const rawLat=p.LAT??p.latitude??p.lat??null;const rawLng=p.LNG??p.longitude??p.lng??p.LON??p.lon??null;const rawSp=p.SPEED??p.speed??p.vitesse??car.speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;const lat=(rawLat!==null&&rawLat!=='')?parseFloat(rawLat):null;const lng=(rawLng!==null&&rawLng!=='')?parseFloat(rawLng):null;return{immat:(car.gps_alias||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});if(window.mData?window.mData.pois:false){console.log('💾 Synchro POI IdeGPS...');const poisRaw=Object.values(window.mData.pois);const poiList=poisRaw.map(poi=>{if(poi.points?poi.points.length>=2:false){let sumLat=0,sumLng=0,count=0;for(let i=0;poi.points.length>i;i+=2){sumLng+=poi.points[i];sumLat+=poi.points[i+1];count++;}if(count>0){return{name:(poi.name||poi.description||'').trim(),lat:sumLat/count,lng:sumLng/count,radius:Math.max(poi.buffer?parseFloat(poi.buffer):300,200)};}}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){const resPoi=await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});if(!resPoi.ok){const errText=await resPoi.text();throw new Error('Synchro POI echouee: '+errText);}} } } else if(isGeolocDz){providerName='Geoloc.dz';const apiToken=localStorage.getItem('api_token')||sessionStorage.getItem('api_token')||'';const authHeader=apiToken.startsWith('Bearer ')?apiToken:'Bearer '+apiToken;const xsrfCookie=document.cookie.split('; ').find(row=>row.startsWith('XSRF-TOKEN='));const xsrfToken=xsrfCookie?decodeURIComponent(xsrfCookie.split('=')[1]):'';const res=await fetch('/geoBackend/api/floot/getFloot',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({groupes:'[902,924,905]',recherche:'',details:0})});if(!res.ok)throw new Error('Votre session Geoloc.dz a expiree.');const resText=await res.text();if(resText.trim().startsWith('<'))throw new Error('Votre session Geoloc.dz a expiree.');const result=JSON.parse(resText);fleet=(result.data||[]).map(car=>{const lat=car.latitude?parseFloat(car.latitude):null;const lng=car.longitude?parseFloat(car.longitude):null;const rawSp=car.vitesse??car.speed??car.vitesse_kmh??car.last_speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;return{immat:(car.matricule||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});try{const poiRes=await fetch('/geoBackend/api/point/getInterestingPoints',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({recherche:'',details:1})});if(poiRes.ok){const poiText=await poiRes.text();if(!poiText.trim().startsWith('<')){const poiResult=JSON.parse(poiText);const poiData=poiResult.data?poiResult.data:poiResult;const poiList=poiData.map(poi=>{if(poi.point_latitude!==null?poi.point_longitude!==null:false){return{name:(poi.point_designation||'').trim(),lat:parseFloat(poi.point_latitude),lng:parseFloat(poi.point_longitude),radius:Math.max(poi.point_radius?parseFloat(poi.point_radius):300,200)};}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});}}}}catch(e){console.error(e);} } console.log('Reçu '+fleet.length+' camions.');const dispoRes=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?select=v',{headers:supabaseHeaders});if(!dispoRes.ok)throw new Error('Impossible de lire la liste des camions Numiplan');const dbDispos=await dispoRes.json();const activeTrucks={};dbDispos.forEach(row=>{const vRaw=(row.v||'').trim();const vNorm=normPlate(vRaw);if(vNorm)activeTrucks[vNorm]=vRaw;});let updatedCount=0;for(const car of fleet){const cNorm=normPlate(car.immat);const targetV=cNorm?activeTrucks[cNorm]:null;if(!targetV)continue;const hasGPSData=!(car.lat===null||car.lng===null);updatedCount++;const resDispo=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?v=eq.'+encodeURIComponent(targetV),{method:'PATCH',headers:supabaseHeaders,body:JSON.stringify({geoloc:hasGPSData?'ON':'OFF',geoloc_date:car.gps_date||today,lat:car.lat,lng:car.lng})});if(!resDispo.ok){const errText=await resDispo.text();throw new Error('Synchro np_dispo '+targetV+' echouee: '+errText);}}try{const teams=['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'];const logs=teams.map(t=>({team:t,timestamp:String(Date.now()),type:'GPS_SYNC',target:providerName,user_login:'bookmarklet',detail:{provider:providerName,updated_count:updatedCount,fleet_speeds:fleet.reduce((acc,c)=>{if(c.immat){acc[c.immat]={speed:c.speed,lat:c.lat,lng:c.lng,gps_date:c.gps_date};}return acc;},{})}}));await fetch(SUPABASE_URL+'/rest/v1/np_tracabilite',{method:'POST',headers:supabaseHeaders,body:JSON.stringify(logs)});}catch(eLog){console.error(eLog);}const timeStr=new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});try{let b=document.getElementById('numiplan-gps-banner');if(!b){b=document.createElement('div');b.id='numiplan-gps-banner';b.style.cssText='position:fixed;top:15px;right:15px;z-index:9999999;background:#0f172a;color:#22c55e;border:2px solid #22c55e;border-radius:10px;padding:12px 20px;font-family:sans-serif;font-size:13px;font-weight:700;box-shadow:0 8px 30px rgba(0,0,0,0.6);';document.body.appendChild(b);}b.innerHTML='🛰️ Synchro '+providerName+' Active ('+updatedCount+' camions mis à jour à '+timeStr+')';}catch(eB){}alert('✅ Synchronisation '+providerName+' réussie ! '+updatedCount+' camions actifs mis à jour sur '+fleet.length+' trouvés à '+timeStr+'.');}catch(err){alert('❌ ' + err.message);}})();" class="btn" style="background:#f59e0b;color:#000;font-weight:900;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:grab;box-shadow:0 4px 15px rgba(245,158,11,0.4)" title="Glissez ce bouton vers votre barre de favoris Chrome">
+      <a href="javascript:(async()=>{const SUPABASE_URL='https://mfljrozyxyfkymzlnsmt.supabase.co';const SUPABASE_KEY='sb_publishable_sMb9uHOr4gpyqmZGrkY-YQ_z90TgNAB';const today=new Date().toISOString().split('T')[0];const syncIso=new Date().toISOString();const normPlate=(s)=>(s||'').replace(/[^A-Z0-9]/gi,'').toUpperCase();try{const isIdeGps=window.location.hostname.includes('idegps.com');const isGeolocDz=window.location.hostname.includes('geoloc.dz');if(!(isIdeGps||isGeolocDz)){alert('❌ Veuillez ouvrir idegps.com/map ou web3.geoloc.dz');return;}let token=sessionStorage.getItem('numiplan_sb_token');let tokenExpiry=sessionStorage.getItem('numiplan_sb_token_expiry');if(!token||!tokenExpiry||Date.now()>parseInt(tokenExpiry)){console.log('🔑 Auth Supabase...');const loginRes=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'apikey':SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({email:'admin@sharik.numilog.com',password:'Sharik@admin'})});if(!loginRes.ok){const errText=await loginRes.text();if(loginRes.status===429||errText.includes('rate_limit')){throw new Error('Limite de connexions Supabase atteinte (Rate Limit). Veuillez patienter 5 minutes.');}throw new Error('Auth Supabase echouee: '+errText);}const loginData=await loginRes.json();token=loginData.access_token;sessionStorage.setItem('numiplan_sb_token',token);sessionStorage.setItem('numiplan_sb_token_expiry',(Date.now()+3500000).toString());}const supabaseHeaders={'apikey':SUPABASE_KEY,'Authorization':'Bearer '+token,'Content-Type':'application/json'};let fleet=[];let providerName='';if(isIdeGps){providerName='IdeGPS';const params=new URLSearchParams();params.append('driver','1');params.append('user_name',window.mData?.user_name||'K.LAHOUEL');params.append('gps_ids',Object.keys(window.mData?.cars||{}).join(','));const gpsRes=await fetch('https://idegps.com/api/map/position',{method:'POST',body:params});if(!gpsRes.ok)throw new Error('Votre session IdeGPS a expiree. Veuillez vous reconnecter sur le site.');const gpsText=await gpsRes.text();if(gpsText.trim().startsWith('<'))throw new Error('Votre session IdeGPS a expiree.');const result=JSON.parse(gpsText);fleet=(result.fleet||[]).map(car=>{const p=car.position||{};const rawLat=p.LAT??p.latitude??p.lat??null;const rawLng=p.LNG??p.longitude??p.lng??p.LON??p.lon??null;const rawSp=p.SPEED??p.speed??p.vitesse??car.speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;const lat=(rawLat!==null&&rawLat!=='')?parseFloat(rawLat):null;const lng=(rawLng!==null&&rawLng!=='')?parseFloat(rawLng):null;return{immat:(car.gps_alias||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});if(window.mData?window.mData.pois:false){console.log('💾 Synchro POI IdeGPS...');const poisRaw=Object.values(window.mData.pois);const poiList=poisRaw.map(poi=>{if(poi.points?poi.points.length>=2:false){let sumLat=0,sumLng=0,count=0;for(let i=0;poi.points.length>i;i+=2){sumLng+=poi.points[i];sumLat+=poi.points[i+1];count++;}if(count>0){return{name:(poi.name||poi.description||'').trim(),lat:sumLat/count,lng:sumLng/count,radius:Math.max(poi.buffer?parseFloat(poi.buffer):300,200)};}}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){const resPoi=await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});if(!resPoi.ok){const errText=await resPoi.text();throw new Error('Synchro POI echouee: '+errText);}} } } else if(isGeolocDz){providerName='Geoloc.dz';const apiToken=localStorage.getItem('api_token')||sessionStorage.getItem('api_token')||'';const authHeader=apiToken.startsWith('Bearer ')?apiToken:'Bearer '+apiToken;const xsrfCookie=document.cookie.split('; ').find(row=>row.startsWith('XSRF-TOKEN='));const xsrfToken=xsrfCookie?decodeURIComponent(xsrfCookie.split('=')[1]):'';const res=await fetch('/geoBackend/api/floot/getFloot',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({groupes:'[902,924,905]',recherche:'',details:0})});if(!res.ok)throw new Error('Votre session Geoloc.dz a expiree.');const resText=await res.text();if(resText.trim().startsWith('<'))throw new Error('Votre session Geoloc.dz a expiree.');const result=JSON.parse(resText);fleet=(result.data||[]).map(car=>{const lat=car.latitude?parseFloat(car.latitude):null;const lng=car.longitude?parseFloat(car.longitude):null;const rawSp=car.vitesse??car.speed??car.vitesse_kmh??car.last_speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;return{immat:(car.matricule||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});try{const poiRes=await fetch('/geoBackend/api/point/getInterestingPoints',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({recherche:'',details:1})});if(poiRes.ok){const poiText=await poiRes.text();if(!poiText.trim().startsWith('<')){const poiResult=JSON.parse(poiText);const poiData=poiResult.data?poiResult.data:poiResult;const poiList=poiData.map(poi=>{if(poi.point_latitude!==null?poi.point_longitude!==null:false){return{name:(poi.point_designation||'').trim(),lat:parseFloat(poi.point_latitude),lng:parseFloat(poi.point_longitude),radius:Math.max(poi.point_radius?parseFloat(poi.point_radius):300,200)};}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});}}}}catch(e){console.error(e);} } console.log('Reçu '+fleet.length+' camions.');const dispoRes=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?select=v',{headers:supabaseHeaders});if(!dispoRes.ok)throw new Error('Impossible de lire la liste des camions Numiplan');const dbDispos=await dispoRes.json();const activeTrucks={};dbDispos.forEach(row=>{const vRaw=(row.v||'').trim();const vNorm=normPlate(vRaw);if(vNorm)activeTrucks[vNorm]=vRaw;});let updatedCount=0;for(const car of fleet){const cNorm=normPlate(car.immat);const targetV=cNorm?activeTrucks[cNorm]:null;if(!targetV)continue;const hasGPSData=!(car.lat===null||car.lng===null);updatedCount++;const resDispo=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?v=eq.'+encodeURIComponent(targetV),{method:'PATCH',headers:supabaseHeaders,body:JSON.stringify({geoloc:hasGPSData?'ON':'OFF',geoloc_date:car.gps_date||today,lat:car.lat,lng:car.lng})});if(!resDispo.ok){const errText=await resDispo.text();throw new Error('Synchro np_dispo '+targetV+' echouee: '+errText);}}try{const logEntry=[{team:'ALL',timestamp:String(Date.now()),type:'GPS_SYNC',target:providerName,user_login:'bookmarklet',detail:{provider:providerName,updated_count:updatedCount,fleet_speeds:fleet.reduce((acc,c)=>{if(c.immat){acc[c.immat]={speed:c.speed,lat:c.lat,lng:c.lng,gps_date:c.gps_date};}return acc;},{})}}];await fetch(SUPABASE_URL+'/rest/v1/np_tracabilite',{method:'POST',headers:supabaseHeaders,body:JSON.stringify(logEntry)});}catch(eLog){console.error(eLog);}const timeStr=new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});try{let b=document.getElementById('numiplan-gps-banner');if(!b){b=document.createElement('div');b.id='numiplan-gps-banner';b.style.cssText='position:fixed;top:15px;right:15px;z-index:9999999;background:#0f172a;color:#22c55e;border:2px solid #22c55e;border-radius:10px;padding:12px 20px;font-family:sans-serif;font-size:13px;font-weight:700;box-shadow:0 8px 30px rgba(0,0,0,0.6);';document.body.appendChild(b);}b.innerHTML='🛰️ Synchro '+providerName+' Active ('+updatedCount+' camions mis à jour à '+timeStr+')';}catch(eB){}alert('✅ Synchronisation '+providerName+' réussie ! '+updatedCount+' camions actifs mis à jour sur '+fleet.length+' trouvés à '+timeStr+'.');}catch(err){alert('❌ ' + err.message);}})();" class="btn" style="background:#f59e0b;color:#000;font-weight:900;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:grab;box-shadow:0 4px 15px rgba(245,158,11,0.4)" title="Glissez ce bouton vers votre barre de favoris Chrome">
         🌟 Favori GPS (Glissez-moi)
       </a>
     </div>
@@ -5836,10 +5929,17 @@ mark.hl { background: rgba(56,189,248,.25); color: var(--acc); border-radius: 3p
         </select>
         <select id="hist-filtre-equipe" onchange="renderHistoriqueAnomalies()" style="background:rgba(255,255,255,.06);border:1px solid rgba(129,140,248,.3);border-radius:7px;padding:5px 10px;color:var(--txt);font-size:11px;outline:none">
           <option value="">Toutes équipes</option>
-          <option value="A">Équipe A</option>
-          <option value="B">Équipe B</option>
-          <option value="C">Équipe C</option>
-          <option value="D">Équipe D</option>
+          <option value="A1">Équipe A1</option>
+          <option value="A2">Équipe A2</option>
+          <option value="B1">Équipe B1</option>
+          <option value="B2">Équipe B2</option>
+          <option value="C1">Équipe C1</option>
+          <option value="C2">Équipe C2</option>
+          <option value="D1">Équipe D1</option>
+          <option value="D2">Équipe D2</option>
+        </select>
+        <select id="hist-filtre-chef" onchange="renderHistoriqueAnomalies()" style="background:rgba(255,255,255,.06);border:1px solid rgba(56,189,248,.35);border-radius:7px;padding:5px 10px;color:var(--txt);font-size:11px;outline:none">
+          <option value="">Tous les chefs</option>
         </select>
         <button onclick="document.getElementById('modal-historique-anomalies').style.display='none'" style="background:rgba(248,113,113,.15);color:#f87171;border:1px solid rgba(248,113,113,.3);padding:6px 14px;border-radius:7px;font-size:11px;font-weight:700;cursor:pointer">✕ Fermer</button>
       </div>
@@ -5996,6 +6096,10 @@ mark.hl { background: rgba(56,189,248,.25); color: var(--acc); border-radius: 3p
       <div class="form-group"><label>Lieu J+1</label><input id="f-dispo-lieuJ1" placeholder="BEJAIA" list="dl-wilayas" autocomplete="off"></div>
       <div class="form-group"><label>Programme</label><input id="f-dispo-prog" placeholder="SBA, CSPC…"></div>
       <div class="form-group"><label>Kilométrage (KM)</label><input id="f-dispo-km" type="number" placeholder="ex: 145000"></div>
+      <div class="form-group full" style="display:flex;align-items:center;gap:10px;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);border-radius:8px;padding:8px 12px">
+        <input id="f-dispo-mtp" type="checkbox" style="width:16px;height:16px;accent-color:#f59e0b;cursor:pointer;margin:0">
+        <label for="f-dispo-mtp" style="margin:0;cursor:pointer;color:#fbbf24;font-weight:700;font-size:12px">★ Possède un camion MTP <span style="color:var(--txt3);font-weight:400;font-size:11px">(Bonus chauffeur — information uniquement)</span></label>
+      </div>
       <div class="form-group full"><label>Observation</label><input id="f-dispo-obs" placeholder="Remarque, note libre…"></div>
       <div class="form-group"><label>🛡 Ass. Tracteur — Date fin</label><input id="f-dispo-assurance-tr-fin" type="date"></div>
       <div class="form-group"><label>Copie assurance Tracteur</label>
@@ -7356,12 +7460,25 @@ async function handleTeamDrop(event, destEq) {
       return immatsNorm.includes(aTr) || (chauffeurName && aSharik === chauffeurName);
     });
 
-    // 6. Odomètres (v ou chauffeur)
-    transfererElementsList('odo', o => {
-      const oVeh = (o.v || '').trim().toUpperCase();
-      const oChauf = (o.chauffeur || '').trim().toUpperCase();
-      return immatsNorm.includes(oVeh) || (chauffeurName && oChauf === chauffeurName);
-    });
+    // 6. Odomètres (transfert propre avec fusion des semaines et dédoublonnage strict par plaque)
+    if (typeof window.mergeTransferOdoItems === 'function') {
+      const vehMapForOdo = {};
+      (destData.dispo || []).forEach(vd => {
+        const np = String(vd && vd.v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+        if (np) vehMapForOdo[np] = { v: vd.v, chauffeur: vd.chauffeur || '' };
+      });
+      const normImmatSet = new Set(immatsNorm.map(x => String(x || '').replace(/[^A-Z0-9]/gi, '').toUpperCase()));
+      window.mergeTransferOdoItems(srcData, destData, normImmatSet, vehMapForOdo);
+      if (srcEq === CURRENT_EQUIPE) {
+        DB.odo = srcData.odo;
+        DB.odo_weeks = srcData.odo_weeks;
+      }
+    } else {
+      transfererElementsList('odo', o => {
+        const oVeh = (o.v || '').trim().toUpperCase();
+        return immatsNorm.includes(oVeh);
+      });
+    }
 
     // 7. CSPC (v ou chauffeur)
     transfererElementsList('cspc', c => {
@@ -7397,8 +7514,19 @@ async function handleTeamDrop(event, destEq) {
       }
     }
 
+    // Marquer les plaques transférées dans srcData.deleted_trucks (anti-résurrection si un autre PC a l'équipe source ouverte)
+    // et les retirer de destData.deleted_trucks (autoriser un futur retour dans cette équipe)
+    if (!Array.isArray(srcData.deleted_trucks)) srcData.deleted_trucks = [];
+    if (!Array.isArray(destData.deleted_trucks)) destData.deleted_trucks = [];
+    immatsNorm.forEach(imm => {
+      if (!srcData.deleted_trucks.includes(imm)) srcData.deleted_trucks.push(imm);
+      destData.deleted_trucks = destData.deleted_trucks.filter(x => (x || '').trim().toUpperCase() !== imm);
+      if (window._deletedDispoTrucks) window._deletedDispoTrucks.delete(imm);
+    });
+
     if (srcEq === CURRENT_EQUIPE) {
       DB.dispo = srcData.dispo;
+      DB.deleted_trucks = srcData.deleted_trucks;
     }
 
     const nowTs = Date.now();
@@ -9394,6 +9522,7 @@ function openModal(id, editIdx=-1) {
       if (document.getElementById('f-dispo-lieuJ1')) document.getElementById('f-dispo-lieuJ1').value = 'ALGER';
       if (document.getElementById('f-dispo-prog')) document.getElementById('f-dispo-prog').value = '';
       if (document.getElementById('f-dispo-km')) document.getElementById('f-dispo-km').value = '';
+      if (document.getElementById('f-dispo-mtp')) document.getElementById('f-dispo-mtp').checked = false;
       if (document.getElementById('f-dispo-obs')) document.getElementById('f-dispo-obs').value = '';
       if (document.getElementById('f-dispo-assurance-tr-fin')) document.getElementById('f-dispo-assurance-tr-fin').value = '';
       if (document.getElementById('f-dispo-assurance-rm-fin')) document.getElementById('f-dispo-assurance-rm-fin').value = '';
@@ -9818,6 +9947,13 @@ function renderDispo(force = false) {
   const isDraggable = (lock !== 'BL' && lock !== 'DIR');
   const immoMap = new Map((DB.incidentsLivraison || []).filter(im => im.type === 'Immobilisation chez le client' && !im.fin).map(im => [im.v, im]));
   const equipMap = new Map((DB.equip || []).map(e => [e.tr, e]));
+  const mtpDriversSet = new Set();
+  (DB.dispo || []).forEach(row => {
+    if (row && row.mtp) {
+      const ck = getCanonicalDriverName((row.chauffeur || '').trim().toUpperCase());
+      if (ck && ck !== '—' && !ck.includes('MANQUE CHAUFFEUR')) mtpDriversSet.add(ck);
+    }
+  });
   body.innerHTML = data.map((r,i) => {
     const realIdx = DB.dispo.indexOf(r);
     const isSurveille = !!r.surveillance;
@@ -9853,6 +9989,12 @@ function renderDispo(force = false) {
     const canonicalChKey = getCanonicalDriverName(chKey);
     const isExtension = canonicalChKey && canonicalChKey !== '—' && !canonicalChKey.includes('MANQUE CHAUFFEUR') && !canonicalChKey.includes('AC/DC') && !canonicalChKey.includes('DISPONIBLE') && !canonicalChKey.includes('EN PANNE') && !canonicalChKey.includes('INDISPONIBLE') && (driverCounts[canonicalChKey] >= 2);
     const extPill = isExtension ? '<span class="badge badge-pur" style="font-size: 9px; padding: 1px 5px; vertical-align: middle; margin-left: 4px;">extension</span>' : '';
+    const hasMtp = !!r.mtp || (canonicalChKey && mtpDriversSet.has(canonicalChKey));
+    const canEditMtp = (lock !== 'BL' && lock !== 'DIR');
+    const mtpPill = hasMtp
+      ? `<span ${canEditMtp ? `onclick="event.stopPropagation();toggleDispoMtp(${realIdx})"` : ''} style="display:inline-flex;align-items:center;gap:2px;background:rgba(245,158,11,0.18);color:#fbbf24;border:1px solid rgba(245,158,11,0.55);font-size:9px;font-weight:800;letter-spacing:0.4px;padding:1px 5px;border-radius:4px;vertical-align:middle;margin-left:4px;${canEditMtp ? 'cursor:pointer;' : ''}" title="Bonus : ce chauffeur possède un camion MTP${canEditMtp ? ' (cliquer pour retirer)' : ''}">★ MTP</span>`
+      : (canEditMtp ? `<span onclick="event.stopPropagation();toggleDispoMtp(${realIdx})" onmouseenter="this.style.opacity='0.9';this.style.color='#fbbf24'" onmouseleave="this.style.opacity='0.22';this.style.color='var(--txt3)'" style="opacity:0.22;color:var(--txt3);font-size:11px;vertical-align:middle;margin-left:4px;cursor:pointer;transition:opacity 0.15s,color 0.15s" title="Indiquer que ce chauffeur possède un camion MTP (bonus)">☆</span>` : '');
+    const driverTags = extPill + mtpPill;
 
     // Styles de ligne et du badge chauffeur (Percutant & Premium)
     let rowBg = '';
@@ -9865,7 +10007,7 @@ function renderDispo(force = false) {
         <div onclick="cloturerIncidentLivraison('${activeImmo.id}')" style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; border: 2px solid #ef4444; animation: blink-immo 0.8s ease-in-out infinite alternate; vertical-align: middle; cursor: pointer;" title="IMMOBILISATION EN COURS - Cliquer pour declarer la fin">
           <span style="font-weight: 800; color: #fff; font-size: 11px; max-width: 100px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle;">🛑 ${r.chauffeur}</span>
           <span style="font-size: 9px; background: #fff; color: #000; padding: 1px 4px; border-radius: 4px; font-weight: 800;">FIN 🏁</span>
-        </div>${extPill}
+        </div>${driverTags}
       `;
     } else if (hasActiveAlert) {
       rowBg = 'background: linear-gradient(90deg, rgba(239, 68, 68, 0.2) 0%, rgba(239, 68, 68, 0.04) 40%, rgba(0, 0, 0, 0) 100%); border-left: 4px solid #ef4444;';
@@ -9873,7 +10015,7 @@ function renderDispo(force = false) {
         <div onclick="ouvrirPopupBlAlertesEquipe()" style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; background: rgba(239, 68, 68, 0.3); border: 2px solid #ef4444; box-shadow: 0 0 12px rgba(239, 68, 68, 0.4); vertical-align: middle; cursor: pointer;" title="ALERTE RELANCE BL - Cliquer pour répondre">
           <span style="font-weight: 800; color: #fff; font-size: 11px; max-width: 100px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle;" title="${r.chauffeur}">${r.chauffeur}</span>
           <span style="font-size: 13px; animation: pulse-eye 0.8s ease-in-out infinite alternate; display: inline-block; vertical-align: middle;">🚨</span>
-        </div>${extPill}
+        </div>${driverTags}
       `;
     } else if (worstStatus === 'late') {
       rowBg = 'background: linear-gradient(90deg, rgba(239, 68, 68, 0.16) 0%, rgba(239, 68, 68, 0.03) 40%, rgba(0, 0, 0, 0) 100%); border-left: 4px solid #ef4444;';
@@ -9881,7 +10023,7 @@ function renderDispo(force = false) {
         <div onclick="showBLAlertPopover(event, '${r.chauffeur.replace(/'/g, "\\'")}')" style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; background: rgba(239, 68, 68, 0.25); border: 1px solid rgba(239, 68, 68, 0.5); box-shadow: 0 0 10px rgba(239, 68, 68, 0.3); vertical-align: middle; cursor: pointer;" title="Cliquer pour gérer les BL">
           <span style="font-weight: 700; color: #f87171; font-size: 11px; max-width: 100px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle;" title="${r.chauffeur}">${r.chauffeur}</span>
           <span style="font-size: 13px; animation: pulse-eye 0.8s ease-in-out infinite alternate; display: inline-block; vertical-align: middle;" title="${tooltipText}">🚨</span>
-        </div>${extPill}
+        </div>${driverTags}
       `;
     } else if (worstStatus === 'due') {
       rowBg = 'background: linear-gradient(90deg, rgba(245, 158, 11, 0.1) 0%, rgba(245, 158, 11, 0.02) 40%, rgba(0, 0, 0, 0) 100%); border-left: 4px solid #f59e0b;';
@@ -9889,13 +10031,13 @@ function renderDispo(force = false) {
         <div onclick="showBLAlertPopover(event, '${r.chauffeur.replace(/'/g, "\\'")}')" style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; background: rgba(245, 158, 11, 0.15); border: 1px solid rgba(245, 158, 11, 0.4); box-shadow: 0 0 6px rgba(245, 158, 11, 0.15); vertical-align: middle; cursor: pointer;" title="Cliquer pour gérer les BL">
           <span style="font-weight: 700; color: #fbbf24; font-size: 11px; max-width: 100px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle;" title="${r.chauffeur}">${r.chauffeur}</span>
           <span style="font-size: 13px; display: inline-block; vertical-align: middle;" title="${tooltipText}">⏳</span>
-        </div>${extPill}
+        </div>${driverTags}
       `;
     } else if (isSurveille) {
       rowBg = 'background: rgba(248, 113, 113, 0.13); border-left: 3px solid #f87171;';
-      chauffeurCellContent = `<span style="font-weight: 600; font-size: 12px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle;" title="${r.chauffeur}">${r.chauffeur}</span>${extPill}`;
+      chauffeurCellContent = `<span style="font-weight: 600; font-size: 12px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle;" title="${r.chauffeur}">${r.chauffeur}</span>${driverTags}`;
     } else {
-      chauffeurCellContent = `<span style="font-weight: 600; font-size: 12px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle;" title="${r.chauffeur}">${r.chauffeur}</span>${extPill}`;
+      chauffeurCellContent = `<span style="font-weight: 600; font-size: 12px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle;" title="${r.chauffeur}">${r.chauffeur}</span>${driverTags}`;
     }
 
     return `<tr style="${rowBg}" draggable="${isDraggable}" ondragstart="if(sessionStorage.getItem('numiplan_team_lock') !== 'BL' && sessionStorage.getItem('numiplan_team_lock') !== 'DIR'){ handleDispoDragStart(event, '${r.v}') }else{ event.preventDefault(); }" ondragend="handleDispoDragEnd(this)">
@@ -9970,6 +10112,7 @@ function editDispo(idx) {
   document.getElementById('f-dispo-lieuJ1').value = r.lieuJ1==='—'?'':r.lieuJ1||'';
   document.getElementById('f-dispo-prog').value = r.prog||'';
   if (document.getElementById('f-dispo-km')) document.getElementById('f-dispo-km').value = (r.km !== undefined && r.km !== null) ? r.km : '';
+  if (document.getElementById('f-dispo-mtp')) document.getElementById('f-dispo-mtp').checked = !!r.mtp;
   document.getElementById('f-dispo-obs').value = r.obs||'';
   document.getElementById('f-dispo-assurance-tr-fin').value = r.assuranceTrFin||'';
   document.getElementById('f-dispo-assurance-rm-fin').value = r.assuranceRmFin||'';
@@ -9979,6 +10122,37 @@ function editDispo(idx) {
   if(fn2rm) fn2rm.textContent = r.assuranceRmFileName ? ('📎 '+r.assuranceRmFileName) : '';
   openModal('modal-dispo', idx);
 }
+
+function toggleDispoMtp(idx) {
+  if (!_checkActionsLibres('toggleDispoMtp')) return;
+  const r = DB.dispo && DB.dispo[idx];
+  if (!r) return;
+  const ch = (r.chauffeur || '').trim().toUpperCase();
+  const canon = (typeof getCanonicalDriverName === 'function') ? getCanonicalDriverName(ch) : ch;
+  const currentMtp = !!r.mtp || (canon && canon !== '—' && !canon.includes('MANQUE CHAUFFEUR') && (DB.dispo || []).some(row => row && row.mtp && getCanonicalDriverName((row.chauffeur || '').trim().toUpperCase()) === canon));
+  const nextMtp = !currentMtp;
+  const nowTs = Date.now();
+
+  if (canon && canon !== '—' && !canon.includes('MANQUE CHAUFFEUR')) {
+    (DB.dispo || []).forEach(row => {
+      if (row && getCanonicalDriverName((row.chauffeur || '').trim().toUpperCase()) === canon) {
+        row.mtp = nextMtp;
+        row._lastEditedTs = nowTs;
+      }
+    });
+  } else {
+    r.mtp = nextMtp;
+    r._lastEditedTs = nowTs;
+  }
+
+  if (typeof tracerAction === 'function') {
+    tracerAction('DISPO', 'INFO_MTP', r.v || '—', `Chauffeur ${r.chauffeur || '—'} : Camion MTP ${nextMtp ? 'OUI (★ Bonus)' : 'NON'}`, window.CURRENT_EQUIPE);
+  }
+  saveDB();
+  renderDispo(true);
+  showToast(nextMtp ? `★ MTP activé pour ${r.chauffeur || r.v}` : `Info MTP retirée pour ${r.chauffeur || r.v}`);
+}
+window.toggleDispoMtp = toggleDispoMtp;
 
 function getDriverActiveTrucks(driverName, excludeTruck = '') {
   if (!driverName || driverName === '—' || driverName === '-') return [];
@@ -10059,6 +10233,12 @@ async function deleteDispo(idx) {
       localStorage.setItem('numiplan_deleted_trucks', JSON.stringify(delArr));
     }
   } catch(e) {}
+
+  // Nettoyer immédiatement np_dispo et clôturer toute visite POI ouverte pour ce camion sorti de flotte
+  if (window.supabase && deletedTruckImmat) {
+    window.supabase.from('np_dispo').delete().eq('v', deletedTruckImmat).then(() => {}).catch(() => {});
+    window.supabase.from('np_poi_visits').update({ left_at: new Date().toISOString() }).eq('v', deletedTruckImmat).is('left_at', null).then(() => {}).catch(() => {});
+  }
 
   // Log Sortie Camion
   logMouvement('Sortie Camion', 'Camion', r.v, finalJustif);
@@ -10390,6 +10570,7 @@ function saveDispo() {
     lieuJ1_initial: idx>=0 ? (shouldUpdateLieuJ1Initial(DB.dispo[idx], lieuJ1val) ? lieuJ1val : (DB.dispo[idx].lieuJ1_initial || lieuJ1val)) : lieuJ1val,
     prog: document.getElementById('f-dispo-prog').value.trim(),
     km: (document.getElementById('f-dispo-km') && document.getElementById('f-dispo-km').value !== '') ? parseInt(document.getElementById('f-dispo-km').value.replace(/\s/g, ''), 10) : (prev.km || null),
+    mtp: document.getElementById('f-dispo-mtp') ? !!document.getElementById('f-dispo-mtp').checked : !!prev.mtp,
     obs: document.getElementById('f-dispo-obs').value.trim(),
     assuranceTrFin: document.getElementById('f-dispo-assurance-tr-fin').value,
     assuranceRmFin: document.getElementById('f-dispo-assurance-rm-fin').value,
@@ -10532,13 +10713,23 @@ function saveDispo() {
         }
       }
 
+      // Propager le statut MTP sur tous les camions du même chauffeur dans l'équipe (extensions)
+      if (obj.chauffeur && obj.chauffeur !== '—' && !obj.chauffeur.includes('MANQUE CHAUFFEUR')) {
+        const canonMtp = (typeof getCanonicalDriverName === 'function') ? getCanonicalDriverName(obj.chauffeur.trim().toUpperCase()) : obj.chauffeur.trim().toUpperCase();
+        (DB.dispo || []).forEach(row => {
+          if (row && getCanonicalDriverName((row.chauffeur || '').trim().toUpperCase()) === canonMtp) {
+            row.mtp = !!obj.mtp;
+          }
+        });
+      }
+
       // Sync direct immédiat avec np_dispo sur Supabase
       if (window.supabase) {
         const syncDispoToSupabase = async () => {
           try {
             if (typeof ensureSupabaseAuth === 'function') await ensureSupabaseAuth();
             await window.supabase.from('np_dispo').upsert({
-              team: CURRENT_EQUIPE || 'A1',
+              team: (CURRENT_EQUIPE || 'A1')[0],
               v: obj.v,
               chauffeur: obj.chauffeur || '',
               etat: obj.etat || 'DISPONIBLE',
@@ -11593,7 +11784,103 @@ function filterEquip(barre, cable) {
   renderEquip();
 }
 
+// ═══════════════════════════════════════════════════════════════
+// SYNCHRONISATION AUTOMATIQUE DISPO -> ÉQUIPEMENTS
+// ═══════════════════════════════════════════════════════════════
+function syncEquipWithDispo(targetDB) {
+  const db = targetDB || DB;
+  if (!db || !Array.isArray(db.dispo)) return false;
+  if (!Array.isArray(db.equip)) db.equip = [];
+
+  let modified = false;
+  const equipByTr = new Map();
+  db.equip.forEach(e => {
+    if (e && e.tr) equipByTr.set((e.tr || '').trim().toUpperCase(), e);
+  });
+
+  db.dispo.forEach(d => {
+    const tr = (d.v || '').trim().toUpperCase();
+    if (!tr) return;
+    const ch = (d.chauffeur || '').trim();
+    const cleanCh = (ch && ch !== '—') ? ch : '';
+
+    if (equipByTr.has(tr)) {
+      const eq = equipByTr.get(tr);
+      if (cleanCh && eq.sharik !== cleanCh) {
+        eq.sharik = cleanCh;
+        modified = true;
+      }
+      if (!eq.barre) {
+        eq.barre = d.equip === 'OK' ? 'OUI' : 'NON';
+        modified = true;
+      }
+    } else {
+      const newEq = {
+        n: db.equip.length + 1,
+        sharik: cleanCh,
+        tr: tr,
+        rm: '',
+        barre: d.equip === 'OK' ? 'OUI' : 'NON',
+        cable: 'NON',
+        tel: ''
+      };
+      db.equip.push(newEq);
+      equipByTr.set(tr, newEq);
+      modified = true;
+    }
+  });
+
+  // Re-numéroter proprement de 1 à N
+  db.equip.forEach((eq, idx) => {
+    if (eq.n !== idx + 1) {
+      eq.n = idx + 1;
+      modified = true;
+    }
+  });
+
+  return modified;
+}
+window.syncEquipWithDispo = syncEquipWithDispo;
+
+function toggleEquipVal(idx, field) {
+  if (!_checkActionsLibres('toggleEquipVal')) return;
+  const eq = DB.equip[idx];
+  if (!eq) return;
+  eq[field] = eq[field] === 'OUI' ? 'NON' : 'OUI';
+  if (typeof tracerAction === 'function') {
+    tracerAction('EQUIP', 'MODIF_EQUIP', eq.tr, `${field.toUpperCase()}: ${eq[field]}`, window.CURRENT_EQUIPE);
+  }
+  saveDB();
+  renderEquip();
+  if (typeof renderDispo === 'function') renderDispo();
+  showToast(`✅ ${field.toUpperCase()} mis à jour : ${eq[field]}`);
+}
+window.toggleEquipVal = toggleEquipVal;
+
+function saveEquipInline(el) {
+  if (!_checkActionsLibres('saveEquipInline')) return;
+  const idx = parseInt(el.dataset.idx);
+  const field = el.dataset.field;
+  const val = (el.value || '').trim().toUpperCase();
+  const eq = DB.equip[idx];
+  if (!eq) return;
+  eq[field] = val;
+  el.style.borderBottomColor = val ? 'transparent' : 'rgba(248,113,113,0.6)';
+  if (typeof tracerAction === 'function') {
+    tracerAction('EQUIP', 'MODIF_EQUIP', eq.tr, `${field.toUpperCase()}: ${val || 'VIDE'}`, window.CURRENT_EQUIPE);
+  }
+  saveDB();
+  showToast(`✅ ${field === 'rm' ? 'Remorque' : 'Téléphone'} enregistré`);
+}
+window.saveEquipInline = saveEquipInline;
+
 function renderEquip() {
+  if (typeof syncEquipWithDispo === 'function') {
+    const hasNew = syncEquipWithDispo(DB);
+    if (hasNew && typeof saveDB === 'function') {
+      saveDB();
+    }
+  }
   const q = document.getElementById('equip-search').value;
   const bF = document.getElementById('equip-barre').value;
   const cF = document.getElementById('equip-cable').value;
@@ -11618,13 +11905,13 @@ function renderEquip() {
     const realIdx = DB.equip.indexOf(r);
     return `<tr>
       <td class="mono" style="color:var(--txt3)">${r.n||'—'}</td>
-      <td style="font-weight:600">${r.sharik}</td>
-      <td class="mono" style="color:var(--acc)">${r.tr}</td>
-      <td class="mono">${r.rm||'—'}</td>
-      <td>${equipBadge(r.barre)}</td>
-      <td>${equipBadge(r.cable)}</td>
-      <td class="mono" style="color:var(--acc)">${r.tel||'—'}</td>
-      <td><button class="del-btn" onclick="editEquip(${realIdx})">✏️</button><button class="del-btn" onclick="deleteEquip(${realIdx})">🗑</button></td>
+      <td style="font-weight:600">${r.sharik||'—'}</td>
+      <td class="mono" style="color:var(--acc);font-weight:700">${r.tr}</td>
+      <td class="mono"><input class="cell-input" data-field="rm" data-idx="${realIdx}" value="${r.rm||''}" placeholder="RM..." onchange="saveEquipInline(this)" style="background:transparent;border:none;border-bottom:1px solid ${!r.rm?'rgba(248,113,113,0.6)':'transparent'};color:inherit;width:115px;font-family:'JetBrains Mono',monospace;font-size:11px;outline:none;padding:2px 4px;border-radius:2px" title="Saisir la Remorque"></td>
+      <td><span style="cursor:pointer" onclick="toggleEquipVal(${realIdx},'barre')" title="Cliquer pour basculer OUI / NON">${equipBadge(r.barre)}</span></td>
+      <td><span style="cursor:pointer" onclick="toggleEquipVal(${realIdx},'cable')" title="Cliquer pour basculer OUI / NON">${equipBadge(r.cable)}</span></td>
+      <td class="mono" style="color:var(--acc)"><input class="cell-input" data-field="tel" data-idx="${realIdx}" value="${r.tel||''}" placeholder="Tél..." onchange="saveEquipInline(this)" style="background:transparent;border:none;border-bottom:1px solid ${!r.tel?'rgba(248,113,113,0.6)':'transparent'};color:var(--acc);width:95px;font-family:'JetBrains Mono',monospace;font-size:11px;outline:none;padding:2px 4px;border-radius:2px" title="Saisir le Téléphone"></td>
+      <td style="white-space:nowrap"><button class="del-btn" onclick="editEquip(${realIdx})" title="Modifier">✏️</button><button class="del-btn" onclick="deleteEquip(${realIdx})" title="Supprimer">🗑</button></td>
     </tr>`;
   }).join('');
 }
@@ -12748,6 +13035,74 @@ function getVehicleAnomalyKm(immat, motifName, startVal, endVal, forcedTeam) {
   return totalDist;
 }
 
+window.mergeTransferOdoItems = function(srcData, destData, normImmatSet, vehMapForOdo) {
+  const normP = s => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+  if (!srcData || !destData || !normImmatSet || normImmatSet.size === 0) return;
+  const srcWeeks = Array.isArray(srcData.odo_weeks) ? srcData.odo_weeks.map(w => String(w).trim()) : [];
+  const destWeeks = Array.isArray(destData.odo_weeks) ? destData.odo_weeks.map(w => String(w).trim()) : [];
+  const mergedWeeks = Array.from(new Set([...srcWeeks, ...destWeeks])).filter(Boolean).sort();
+
+  const remapVals = (vals, oldWeeks, targetWeeks) => {
+    const map = {};
+    (vals || []).forEach((val, idx) => {
+      if (idx < oldWeeks.length && val !== null && val !== undefined && String(val).trim() !== '') {
+        map[oldWeeks[idx]] = val;
+      }
+    });
+    return targetWeeks.map(w => (map[w] !== undefined ? map[w] : null));
+  };
+
+  // Réaligner toutes les lignes destData.odo sur mergedWeeks
+  destData.odo_weeks = mergedWeeks;
+  destData.odo = (Array.isArray(destData.odo) ? destData.odo : []).map(item => ({
+    ...item,
+    vals: remapVals(item.vals, destWeeks, mergedWeeks)
+  }));
+
+  // Extraire de srcData.odo les camions transférés
+  const keptSrcOdo = [];
+  const movedByPlate = {};
+  (Array.isArray(srcData.odo) ? srcData.odo : []).forEach(item => {
+    const np = normP(item && item.v);
+    if (np && normImmatSet.has(np)) {
+      const aligned = remapVals(item.vals, srcWeeks, mergedWeeks);
+      if (!movedByPlate[np]) {
+        movedByPlate[np] = { ...item, vals: aligned };
+      } else {
+        aligned.forEach((v, i) => { if (v !== null && movedByPlate[np].vals[i] === null) movedByPlate[np].vals[i] = v; });
+      }
+    } else {
+      keptSrcOdo.push(item);
+    }
+  });
+  srcData.odo = keptSrcOdo;
+
+  // Fusionner chaque camion transféré dans destData.odo sans jamais créer de doublon
+  normImmatSet.forEach(np => {
+    const moved = movedByPlate[np];
+    const meta = (vehMapForOdo && vehMapForOdo[np]) || {};
+    const existingIdx = destData.odo.findIndex(o => normP(o && o.v) === np);
+    if (existingIdx !== -1) {
+      const ex = destData.odo[existingIdx];
+      if (moved && Array.isArray(moved.vals)) {
+        moved.vals.forEach((val, i) => {
+          if (val !== null && (ex.vals[i] === null || ex.vals[i] === undefined)) {
+            ex.vals[i] = val;
+          }
+        });
+      }
+      if (meta.chauffeur) ex.chauffeur = meta.chauffeur;
+      if (meta.v) ex.v = meta.v;
+    } else {
+      destData.odo.push({
+        v: meta.v || (moved && moved.v) || np,
+        chauffeur: meta.chauffeur || (moved && moved.chauffeur) || '',
+        vals: moved ? moved.vals : mergedWeeks.map(() => null)
+      });
+    }
+  });
+};
+
 function renderOdo() {
   const q = document.getElementById('odo-search').value;
   const selectTeamEl = document.getElementById('odo-filter-team');
@@ -12771,43 +13126,72 @@ function renderOdo() {
       });
       selectTeamEl.disabled = false;
       selectTeamEl.style.removeProperty('display');
-      return;
     }
-    selectTeamEl.disabled = true;
-    selectTeamEl.style.display = 'none';
   }
 
   const filterTeam = selectTeamEl ? selectTeamEl.value : 'ALL';
   const EQUIPES = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'];
   const activeEq = getCurrentEquipe();
   const activeDb = typeof window.DB !== 'undefined' ? window.DB : null;
-  
-  // 1. Déterminer la liste des odomètres à afficher selon le filtre équipe
-  let sourceOdoList = [];
-  
-  if (filterTeam === 'ALL') {
-    EQUIPES.forEach(eq => {
-      const db = (eq === activeEq) ? activeDb : window['DB_' + eq];
-      if (db && Array.isArray(db.odo)) {
-        db.odo.forEach(item => {
-          sourceOdoList.push({
-            ...item,
-            _team: eq
-          });
-        });
-      }
-    });
-  } else {
-    const db = (filterTeam === activeEq) ? activeDb : window['DB_' + filterTeam];
-    if (db && Array.isArray(db.odo)) {
-      db.odo.forEach(item => {
-        sourceOdoList.push({
-          ...item,
-          _team: filterTeam
-        });
+  const normP = s => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+
+  // Construire la carte de référence depuis la Disponibilité (source de vérité unique d'affectation aux équipes)
+  const dispoOwner = {};
+  const odoByPlate = {};
+  EQUIPES.forEach(eq => {
+    const db = (eq === activeEq) ? activeDb : window['DB_' + eq];
+    if (db && Array.isArray(db.dispo)) {
+      db.dispo.forEach(d => {
+        const np = normP(d && d.v);
+        if (np) dispoOwner[np] = { team: eq, v: String(d.v || '').trim().toUpperCase(), chauffeur: d.chauffeur || '' };
       });
     }
-  }
+  });
+  // Prioriser les relevés de l'équipe propriétaire en dispo
+  [false, true].forEach(passOwner => {
+    EQUIPES.forEach(eq => {
+      const db = (eq === activeEq) ? activeDb : window['DB_' + eq];
+      if (!db || !Array.isArray(db.odo)) return;
+      db.odo.forEach(item => {
+        const np = normP(item && item.v);
+        if (!np) return;
+        const owner = dispoOwner[np];
+        const isOwner = !!(owner && owner.team === eq);
+        if (isOwner !== passOwner) return;
+        if (!odoByPlate[np]) {
+          odoByPlate[np] = { ...item, vals: Array.isArray(item.vals) ? item.vals.slice() : [] };
+        } else if (Array.isArray(item.vals)) {
+          item.vals.forEach((v, i) => {
+            if (v !== null && v !== undefined && String(v).trim() !== '') {
+              odoByPlate[np].vals[i] = v;
+            }
+          });
+        }
+      });
+    });
+  });
+
+  // 1. Déterminer la liste des odomètres comme reflet exact de la disponibilité
+  let sourceOdoList = [];
+  const teamsToShow = filterTeam === 'ALL' ? EQUIPES : [filterTeam];
+  const seenPlates = new Set();
+  teamsToShow.forEach(eq => {
+    const db = (eq === activeEq) ? activeDb : window['DB_' + eq];
+    if (!db || !Array.isArray(db.dispo)) return;
+    const defaultWeeksLen = (db.odo_weeks && db.odo_weeks.length) || (DB && DB.odo_weeks && DB.odo_weeks.length) || 0;
+    db.dispo.forEach(d => {
+      const np = normP(d && d.v);
+      if (!np || seenPlates.has(np)) return;
+      seenPlates.add(np);
+      const odoItem = odoByPlate[np];
+      sourceOdoList.push({
+        ...(odoItem || { vals: Array(defaultWeeksLen).fill(null) }),
+        v: String(d.v || '').trim().toUpperCase(),
+        chauffeur: d.chauffeur || (odoItem && odoItem.chauffeur) || '',
+        _team: eq
+      });
+    });
+  });
 
   const anomalyVehicles = new Set();
   sourceOdoList.forEach(r => {
@@ -12869,6 +13253,27 @@ function renderOdo() {
   head.innerHTML = `<th>Véhicule</th><th>Chauffeur</th>` + teamHeader +
     filteredWeeks.map(w=>`<th style="font-size:9px">${w}</th>`).join('') + `<th>KM Parcourus</th><th>KM Facturé</th><th>Roulage à charge</th><th style="color:var(--acc)">🔄 Orientation (KM)</th><th style="color:var(--red)">🛒 A son compte (KM)</th><th style="color:var(--grn)">🟢 Autorisé (KM)</th><th style="color:var(--red)">🔧 Pannes</th><th style="color:var(--org)">Dernière panne</th><th>Action</th>`;
   
+  // Agréger la colonne KM EXPLOITATION depuis Voyages & Segments (np_segments_erp) sur la période affichée
+  const _segStartW = filteredWeeks.length ? filteredWeeks[0] : '';
+  const _segEndW = filteredWeeks.length ? filteredWeeks[filteredWeeks.length - 1] : '';
+  const _segIsLatest = !_segEndW || (weeks.length > 0 && _segEndW === weeks[weeks.length - 1]);
+  const _segKmMap = {};
+  const _segKmMapNoZ = {};
+  (window._SEGMENTS_KM_EXPL_LIST || []).forEach(seg => {
+    if (_segStartW && seg.date && seg.date < _segStartW) return;
+    if (_segEndW && !_segIsLatest && seg.date && seg.date > _segEndW) return;
+    _segKmMap[seg.plate] = (_segKmMap[seg.plate] || 0) + seg.km;
+    if (seg.plateNoZero) _segKmMapNoZ[seg.plateNoZero] = (_segKmMapNoZ[seg.plateNoZero] || 0) + seg.km;
+  });
+  const _getSegKmFact = (plateStr) => {
+    const p = String(plateStr || '').replace(/[\r\n\s\-]/g, '').toUpperCase();
+    if (!p) return null;
+    if (_segKmMap[p] !== undefined && _segKmMap[p] > 0) return _segKmMap[p];
+    const noZ = p.replace(/^0+/, '');
+    if (noZ && _segKmMapNoZ[noZ] !== undefined && _segKmMapNoZ[noZ] > 0) return _segKmMapNoZ[noZ];
+    return null;
+  };
+
   let totalKm = 0;
   let totalFact = 0;
   let totalOdo = 0;
@@ -12882,13 +13287,15 @@ function renderOdo() {
         deltaVal = d;
       }
     }
-    let rowKmFact = 0;
-    filteredWeeks.forEach(w => {
-      const origIdx = weeks.indexOf(w);
-      if (r.kmFactures && r.kmFactures[origIdx] !== undefined && r.kmFactures[origIdx] !== null) {
-        rowKmFact += r.kmFactures[origIdx];
-      }
-    });
+    let rowKmFact = _getSegKmFact(r.v) || 0;
+    if (!rowKmFact) {
+      filteredWeeks.forEach(w => {
+        const origIdx = weeks.indexOf(w);
+        if (r.kmFactures && r.kmFactures[origIdx] !== undefined && r.kmFactures[origIdx] !== null) {
+          rowKmFact += r.kmFactures[origIdx];
+        }
+      });
+    }
     if (deltaVal > 0 && rowKmFact > 0) {
       totalFact += rowKmFact;
       totalOdo += deltaVal;
@@ -12972,19 +13379,21 @@ function renderOdo() {
       delta = `<span style="color:${d>0?'var(--grn)':'var(--red)'}">${d>0?'+':''}${Math.round(d).toLocaleString('fr-FR')}</span>`;
     }
     
-    let kmFacture = null;
-    if (filteredWeeks.length === 1) {
-      const origIdx = weeks.indexOf(filteredWeeks[0]);
-      if (r.kmFactures && r.kmFactures[origIdx] !== undefined && r.kmFactures[origIdx] !== null) {
-        kmFacture = r.kmFactures[origIdx];
+    let kmFacture = _getSegKmFact(r.v);
+    if (kmFacture === null) {
+      if (filteredWeeks.length === 1) {
+        const origIdx = weeks.indexOf(filteredWeeks[0]);
+        if (r.kmFactures && r.kmFactures[origIdx] !== undefined && r.kmFactures[origIdx] !== null) {
+          kmFacture = r.kmFactures[origIdx];
+        } else {
+          kmFacture = (r.kmFacture !== undefined && r.kmFacture !== null) ? r.kmFacture : null;
+        }
       } else {
         kmFacture = (r.kmFacture !== undefined && r.kmFacture !== null) ? r.kmFacture : null;
       }
-    } else {
-      kmFacture = (r.kmFacture !== undefined && r.kmFacture !== null) ? r.kmFacture : null;
     }
     if (kmFacture === 0) kmFacture = null;
-    const kmFactureStr = kmFacture !== null ? kmFacture.toLocaleString('fr-FR') : '—';
+    const kmFactureStr = kmFacture !== null ? Math.round(kmFacture).toLocaleString('fr-FR') : '—';
     let racStr = '—';
     if (deltaVal !== null && deltaVal > 0 && kmFacture !== null && kmFacture > 0) {
       const rac = (kmFacture / deltaVal) * 100;
@@ -14638,8 +15047,10 @@ function pointerAnomalieItem(key, immat, extraChauffeur = '', extraLieu = '') {
     if (r) {
       if (!DB.anomaliesPointees) DB.anomaliesPointees = {};
       const eq = typeof window.CURRENT_EQUIPE !== 'undefined' ? window.CURRENT_EQUIPE : 'A1';
+      const _pointeParUser = (sessionStorage.getItem('numiplan_username') || 'INCONNU').toUpperCase().trim();
       DB.anomaliesPointees[r.v + '_' + today()] = {
         motif, detail, justif,
+        pointePar: _pointeParUser,
         ts: new Date().toISOString(),
         date: today(),
         equipe: eq,
@@ -14647,6 +15058,9 @@ function pointerAnomalieItem(key, immat, extraChauffeur = '', extraLieu = '') {
         lieuInitial: r.lieuJ1_initial,
         lieuActuel: r.lieuJ1
       };
+      if (typeof tracerAction === 'function') {
+        tracerAction('POINTAGE', 'POINTAGE_ANOMALIE', r.v, `Motif: ${motif} | Précision: ${detail} (${r.lieuJ1_initial} ➔ ${r.lieuJ1})`, eq);
+      }
 
       // ── Auto-déclaration NC si "Chargement à son compte", "Refus de travail" ou "Chargement à son compte autorisé" ──
       if (motif === 'Chargement à son compte' || motif === 'Refus de travail' || motif === 'Chargement à son compte autorisé') {
@@ -14690,10 +15104,12 @@ function pointerAnomalieItem(key, immat, extraChauffeur = '', extraLieu = '') {
     if (!DB.anomaliesPointees) DB.anomaliesPointees = {};
     const eq = typeof window.CURRENT_EQUIPE !== 'undefined' ? window.CURRENT_EQUIPE : 'A1';
     const pkey = 'viol_' + immat + '_' + extraChauffeur + '_' + extraLieu.trim().toUpperCase() + '_' + today();
+    const _pointeParBl = (sessionStorage.getItem('numiplan_username') || 'INCONNU').toUpperCase().trim();
     DB.anomaliesPointees[pkey] = {
       motif: 'Blacklist',
       detail: detail,
       justif: detail,
+      pointePar: _pointeParBl,
       ts: new Date().toISOString(),
       date: today(),
       equipe: eq,
@@ -15115,6 +15531,7 @@ async function zapperAnomaliesPourEquipe(eq) {
       justif: "pointage REX validé",
       validePar: "REX",
       adminUser: adminName,
+      pointePar: (adminName || 'ADMIN').toUpperCase() + ' (REX)',
       ts: nowIso,
       date: todayStr,
       equipe: eq,
@@ -15148,6 +15565,7 @@ async function zapperAnomaliesPourEquipe(eq) {
       justif: "pointage REX validé",
       validePar: "REX",
       adminUser: adminName,
+      pointePar: (adminName || 'ADMIN').toUpperCase() + ' (REX)',
       ts: nowIso,
       date: todayStr,
       equipe: eq,
@@ -15320,12 +15738,28 @@ function renderHistoriqueAnomalies() {
     });
   }
 
+  const getAnomAuthor = (a) => {
+    const raw = (a.pointePar || a.adminUser || (a.validePar === 'REX' ? 'REX' : '') || '').trim();
+    return raw ? raw.toUpperCase() : '—';
+  };
+
+  // Remplir dynamiquement le filtre par Chef d'Équipe
+  const chefSel = document.getElementById('hist-filtre-chef');
+  const prevChefVal = chefSel ? chefSel.value : '';
+  if (chefSel) {
+    const uniqueChefs = Array.from(new Set(all.map(getAnomAuthor).filter(c => c && c !== '—'))).sort();
+    chefSel.innerHTML = '<option value="">Tous les chefs</option>' + uniqueChefs.map(c => `<option value="${c}">👤 ${c}</option>`).join('');
+    if (prevChefVal && uniqueChefs.includes(prevChefVal)) chefSel.value = prevChefVal;
+  }
+
   // Filtres
   const filtMotif = (document.getElementById('hist-filtre-motif')||{}).value || '';
   const filtEq    = (document.getElementById('hist-filtre-equipe')||{}).value || '';
+  const filtChef  = chefSel ? chefSel.value : '';
   let filtered = all
     .filter(a => !filtMotif || (a.motif || a.justif || '').includes(filtMotif))
-    .filter(a => !filtEq    || a.equipe === filtEq)
+    .filter(a => !filtEq    || a.equipe === filtEq || (filtEq.length === 1 && (a.equipe || '').startsWith(filtEq)))
+    .filter(a => !filtChef  || getAnomAuthor(a) === filtChef)
     .sort((a, b) => (b.ts || '').localeCompare(a.ts || ''));
 
   if (!filtered.length) {
@@ -15369,7 +15803,7 @@ function renderHistoriqueAnomalies() {
   // Tableau
   html += '<table style="width:100%;border-collapse:collapse;font-size:11px">';
   html += '<thead><tr style="color:#475569;font-size:10px;letter-spacing:1px;text-transform:uppercase;border-bottom:1px solid rgba(255,255,255,.08)">';
-  ['Date','Équipe','Véhicule','Chauffeur','Lieu prévu','Lieu actuel','Motif','Détail','Action'].forEach(h => {
+  ['Date','Équipe','Véhicule','Chauffeur','Lieu prévu','Lieu actuel','Motif','Détail','Chef d\'Équipe','Action'].forEach(h => {
     html += `<th style="padding:6px 10px;text-align:left;font-weight:700">${h}</th>`;
   });
   html += '</tr></thead><tbody>';
@@ -15379,21 +15813,28 @@ function renderHistoriqueAnomalies() {
     const motif = a.motif || (a.justif || '—');
     const detail = a.detail || '';
     const c = motifColors[motif] || '#94a3b8';
-    const eqColor = {A:'var(--acc)',B:'var(--grn)',C:'#a78bfa',D:'#f97316'}[a.equipe] || '#94a3b8';
+    const eqLetter = (a.equipe || '')[0] || '';
+    const eqColor = {A:'var(--acc)',B:'var(--grn)',C:'#a78bfa',D:'#f97316'}[eqLetter] || '#94a3b8';
     const bg = i % 2 === 0 ? 'rgba(255,255,255,.02)' : 'transparent';
+    const author = getAnomAuthor(a);
+    const modTip = a.modifiePar ? ` title="Modifié par ${a.modifiePar}"` : '';
+    const authorHtml = author !== '—'
+      ? `<span${modTip} style="display:inline-flex;align-items:center;gap:4px;background:rgba(56,189,248,.12);color:#38bdf8;border:1px solid rgba(56,189,248,.3);padding:2px 7px;border-radius:5px;font-size:10px;font-weight:700;white-space:nowrap">👤 ${author}</span>`
+      : '<span style="color:#475569" title="Renseigné avant l\'activation du suivi Chef d\'Équipe">—</span>';
     
-    const canEdit = !lock || lock === a.equipe;
-    const editBtn = canEdit ? `<button onclick="modifierAnomalie('${a.equipe}', '${a.key.replace(/'/g, "\'")}')" style="background:transparent;border:none;color:var(--acc);cursor:pointer;font-size:14px;padding:0" title="Modifier">✏️</button>` : '—';
+    const canEdit = !lock || (typeof isTeamAllowed === 'function' ? isTeamAllowed(a.equipe) : lock === a.equipe);
+    const editBtn = canEdit ? `<button onclick="modifierAnomalie('${a.equipe}', '${a.key.replace(/'/g, "\\'")}')" style="background:transparent;border:none;color:var(--acc);cursor:pointer;font-size:14px;padding:0" title="Modifier">✏️</button>` : '—';
     
     html += `<tr style="background:${bg};border-bottom:1px solid rgba(255,255,255,.04)">
-      <td style="padding:7px 10px;color:#94a3b8">${a.date || a.ts?.slice(0,10) || '—'}</td>
-      <td style="padding:7px 10px"><span style="color:${eqColor};font-weight:700">EQ ${a.equipe||'?'}</span></td>
-      <td style="padding:7px 10px;font-family:monospace;color:var(--acc)">${a.key?.split('_')[0] || '—'}</td>
+      <td style="padding:7px 10px;color:#94a3b8;white-space:nowrap">${a.date || a.ts?.slice(0,10) || '—'}</td>
+      <td style="padding:7px 10px;white-space:nowrap"><span style="color:${eqColor};font-weight:700">EQ ${a.equipe||'?'}</span></td>
+      <td style="padding:7px 10px;font-family:monospace;color:var(--acc);white-space:nowrap">${a.key?.split('_')[0] || '—'}</td>
       <td style="padding:7px 10px;color:var(--txt)">${a.chauffeur || '—'}</td>
       <td style="padding:7px 10px"><span style="background:rgba(52,211,153,.12);color:#34d399;padding:1px 7px;border-radius:4px">${a.lieuInitial || '—'}</span></td>
       <td style="padding:7px 10px"><span style="background:rgba(248,113,113,.12);color:#f87171;padding:1px 7px;border-radius:4px">${a.lieuActuel || '—'}</span></td>
       <td style="padding:7px 10px"><span style="color:${c};font-weight:700">${motif}</span></td>
       <td style="padding:7px 10px;color:#64748b">${detail || '—'}</td>
+      <td style="padding:7px 10px">${authorHtml}</td>
       <td style="padding:7px 10px;text-align:center">${editBtn}</td>
     </tr>`;
   });
@@ -15612,7 +16053,7 @@ function updateGpsModalUI() {
 
     <div style="background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.3);border-radius:10px;padding:12px 16px;margin-bottom:16px;text-align:center;width:100%;box-sizing:border-box">
       <div style="font-size:11px;font-weight:700;color:#f59e0b;margin-bottom:8px">⭐ GLISSEZ CE BOUTON DANS VOTRE BARRE DE FAVORIS :</div>
-      <a href="javascript:(async()=>{const SUPABASE_URL='https://mfljrozyxyfkymzlnsmt.supabase.co';const SUPABASE_KEY='sb_publishable_sMb9uHOr4gpyqmZGrkY-YQ_z90TgNAB';const today=new Date().toISOString().split('T')[0];const syncIso=new Date().toISOString();const normPlate=(s)=>(s||'').replace(/[^A-Z0-9]/gi,'').toUpperCase();try{const isIdeGps=window.location.hostname.includes('idegps.com');const isGeolocDz=window.location.hostname.includes('geoloc.dz');if(!(isIdeGps||isGeolocDz)){alert('❌ Veuillez ouvrir idegps.com/map ou web3.geoloc.dz');return;}let token=sessionStorage.getItem('numiplan_sb_token');let tokenExpiry=sessionStorage.getItem('numiplan_sb_token_expiry');if(!token||!tokenExpiry||Date.now()>parseInt(tokenExpiry)){console.log('🔑 Auth Supabase...');const loginRes=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'apikey':SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({email:'admin@sharik.numilog.com',password:'Sharik@admin'})});if(!loginRes.ok){const errText=await loginRes.text();if(loginRes.status===429||errText.includes('rate_limit')){throw new Error('Limite de connexions Supabase atteinte (Rate Limit). Veuillez patienter 5 minutes.');}throw new Error('Auth Supabase echouee: '+errText);}const loginData=await loginRes.json();token=loginData.access_token;sessionStorage.setItem('numiplan_sb_token',token);sessionStorage.setItem('numiplan_sb_token_expiry',(Date.now()+3500000).toString());}const supabaseHeaders={'apikey':SUPABASE_KEY,'Authorization':'Bearer '+token,'Content-Type':'application/json'};let fleet=[];let providerName='';if(isIdeGps){providerName='IdeGPS';const params=new URLSearchParams();params.append('driver','1');params.append('user_name',window.mData?.user_name||'K.LAHOUEL');params.append('gps_ids',Object.keys(window.mData?.cars||{}).join(','));const gpsRes=await fetch('https://idegps.com/api/map/position',{method:'POST',body:params});if(!gpsRes.ok)throw new Error('Votre session IdeGPS a expiree. Veuillez vous reconnecter sur le site.');const gpsText=await gpsRes.text();if(gpsText.trim().startsWith('<'))throw new Error('Votre session IdeGPS a expiree.');const result=JSON.parse(gpsText);fleet=(result.fleet||[]).map(car=>{const p=car.position||{};const rawLat=p.LAT??p.latitude??p.lat??null;const rawLng=p.LNG??p.longitude??p.lng??p.LON??p.lon??null;const rawSp=p.SPEED??p.speed??p.vitesse??car.speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;const lat=(rawLat!==null&&rawLat!=='')?parseFloat(rawLat):null;const lng=(rawLng!==null&&rawLng!=='')?parseFloat(rawLng):null;return{immat:(car.gps_alias||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});if(window.mData?window.mData.pois:false){console.log('💾 Synchro POI IdeGPS...');const poisRaw=Object.values(window.mData.pois);const poiList=poisRaw.map(poi=>{if(poi.points?poi.points.length>=2:false){let sumLat=0,sumLng=0,count=0;for(let i=0;poi.points.length>i;i+=2){sumLng+=poi.points[i];sumLat+=poi.points[i+1];count++;}if(count>0){return{name:(poi.name||poi.description||'').trim(),lat:sumLat/count,lng:sumLng/count,radius:Math.max(poi.buffer?parseFloat(poi.buffer):300,200)};}}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){const resPoi=await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});if(!resPoi.ok){const errText=await resPoi.text();throw new Error('Synchro POI echouee: '+errText);}} } } else if(isGeolocDz){providerName='Geoloc.dz';const apiToken=localStorage.getItem('api_token')||sessionStorage.getItem('api_token')||'';const authHeader=apiToken.startsWith('Bearer ')?apiToken:'Bearer '+apiToken;const xsrfCookie=document.cookie.split('; ').find(row=>row.startsWith('XSRF-TOKEN='));const xsrfToken=xsrfCookie?decodeURIComponent(xsrfCookie.split('=')[1]):'';const res=await fetch('/geoBackend/api/floot/getFloot',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({groupes:'[902,924,905]',recherche:'',details:0})});if(!res.ok)throw new Error('Votre session Geoloc.dz a expiree.');const resText=await res.text();if(resText.trim().startsWith('<'))throw new Error('Votre session Geoloc.dz a expiree.');const result=JSON.parse(resText);fleet=(result.data||[]).map(car=>{const lat=car.latitude?parseFloat(car.latitude):null;const lng=car.longitude?parseFloat(car.longitude):null;const rawSp=car.vitesse??car.speed??car.vitesse_kmh??car.last_speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;return{immat:(car.matricule||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});try{const poiRes=await fetch('/geoBackend/api/point/getInterestingPoints',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({recherche:'',details:1})});if(poiRes.ok){const poiText=await poiRes.text();if(!poiText.trim().startsWith('<')){const poiResult=JSON.parse(poiText);const poiData=poiResult.data?poiResult.data:poiResult;const poiList=poiData.map(poi=>{if(poi.point_latitude!==null?poi.point_longitude!==null:false){return{name:(poi.point_designation||'').trim(),lat:parseFloat(poi.point_latitude),lng:parseFloat(poi.point_longitude),radius:Math.max(poi.point_radius?parseFloat(poi.point_radius):300,200)};}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});}}}}catch(e){console.error(e);} } console.log('Reçu '+fleet.length+' camions.');const dispoRes=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?select=v',{headers:supabaseHeaders});if(!dispoRes.ok)throw new Error('Impossible de lire la liste des camions Numiplan');const dbDispos=await dispoRes.json();const activeTrucks={};dbDispos.forEach(row=>{const vRaw=(row.v||'').trim();const vNorm=normPlate(vRaw);if(vNorm)activeTrucks[vNorm]=vRaw;});let updatedCount=0;for(const car of fleet){const cNorm=normPlate(car.immat);const targetV=cNorm?activeTrucks[cNorm]:null;if(!targetV)continue;const hasGPSData=!(car.lat===null||car.lng===null);updatedCount++;const resDispo=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?v=eq.'+encodeURIComponent(targetV),{method:'PATCH',headers:supabaseHeaders,body:JSON.stringify({geoloc:hasGPSData?'ON':'OFF',geoloc_date:car.gps_date||today,lat:car.lat,lng:car.lng})});if(!resDispo.ok){const errText=await resDispo.text();throw new Error('Synchro np_dispo '+targetV+' echouee: '+errText);}}try{const teams=['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'];const logs=teams.map(t=>({team:t,timestamp:String(Date.now()),type:'GPS_SYNC',target:providerName,user_login:'bookmarklet',detail:{provider:providerName,updated_count:updatedCount,fleet_speeds:fleet.reduce((acc,c)=>{if(c.immat){acc[c.immat]={speed:c.speed,lat:c.lat,lng:c.lng,gps_date:c.gps_date};}return acc;},{})}}));await fetch(SUPABASE_URL+'/rest/v1/np_tracabilite',{method:'POST',headers:supabaseHeaders,body:JSON.stringify(logs)});}catch(eLog){console.error(eLog);}const timeStr=new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});try{let b=document.getElementById('numiplan-gps-banner');if(!b){b=document.createElement('div');b.id='numiplan-gps-banner';b.style.cssText='position:fixed;top:15px;right:15px;z-index:9999999;background:#0f172a;color:#22c55e;border:2px solid #22c55e;border-radius:10px;padding:12px 20px;font-family:sans-serif;font-size:13px;font-weight:700;box-shadow:0 8px 30px rgba(0,0,0,0.6);';document.body.appendChild(b);}b.innerHTML='🛰️ Synchro '+providerName+' Active ('+updatedCount+' camions mis à jour à '+timeStr+')';}catch(eB){}alert('✅ Synchronisation '+providerName+' réussie ! '+updatedCount+' camions actifs mis à jour sur '+fleet.length+' trouvés à '+timeStr+'.');}catch(err){alert('❌ ' + err.message);}})();" class="btn" style="background:#f59e0b;color:#000;font-weight:900;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:grab;box-shadow:0 4px 15px rgba(245,158,11,0.4)" title="Glissez ce bouton vers votre barre de favoris Chrome">
+      <a href="javascript:(async()=>{const SUPABASE_URL='https://mfljrozyxyfkymzlnsmt.supabase.co';const SUPABASE_KEY='sb_publishable_sMb9uHOr4gpyqmZGrkY-YQ_z90TgNAB';const today=new Date().toISOString().split('T')[0];const syncIso=new Date().toISOString();const normPlate=(s)=>(s||'').replace(/[^A-Z0-9]/gi,'').toUpperCase();try{const isIdeGps=window.location.hostname.includes('idegps.com');const isGeolocDz=window.location.hostname.includes('geoloc.dz');if(!(isIdeGps||isGeolocDz)){alert('❌ Veuillez ouvrir idegps.com/map ou web3.geoloc.dz');return;}let token=sessionStorage.getItem('numiplan_sb_token');let tokenExpiry=sessionStorage.getItem('numiplan_sb_token_expiry');if(!token||!tokenExpiry||Date.now()>parseInt(tokenExpiry)){console.log('🔑 Auth Supabase...');const loginRes=await fetch(SUPABASE_URL+'/auth/v1/token?grant_type=password',{method:'POST',headers:{'apikey':SUPABASE_KEY,'Content-Type':'application/json'},body:JSON.stringify({email:'admin@sharik.numilog.com',password:'Sharik@admin'})});if(!loginRes.ok){const errText=await loginRes.text();if(loginRes.status===429||errText.includes('rate_limit')){throw new Error('Limite de connexions Supabase atteinte (Rate Limit). Veuillez patienter 5 minutes.');}throw new Error('Auth Supabase echouee: '+errText);}const loginData=await loginRes.json();token=loginData.access_token;sessionStorage.setItem('numiplan_sb_token',token);sessionStorage.setItem('numiplan_sb_token_expiry',(Date.now()+3500000).toString());}const supabaseHeaders={'apikey':SUPABASE_KEY,'Authorization':'Bearer '+token,'Content-Type':'application/json'};let fleet=[];let providerName='';if(isIdeGps){providerName='IdeGPS';const params=new URLSearchParams();params.append('driver','1');params.append('user_name',window.mData?.user_name||'K.LAHOUEL');params.append('gps_ids',Object.keys(window.mData?.cars||{}).join(','));const gpsRes=await fetch('https://idegps.com/api/map/position',{method:'POST',body:params});if(!gpsRes.ok)throw new Error('Votre session IdeGPS a expiree. Veuillez vous reconnecter sur le site.');const gpsText=await gpsRes.text();if(gpsText.trim().startsWith('<'))throw new Error('Votre session IdeGPS a expiree.');const result=JSON.parse(gpsText);fleet=(result.fleet||[]).map(car=>{const p=car.position||{};const rawLat=p.LAT??p.latitude??p.lat??null;const rawLng=p.LNG??p.longitude??p.lng??p.LON??p.lon??null;const rawSp=p.SPEED??p.speed??p.vitesse??car.speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;const lat=(rawLat!==null&&rawLat!=='')?parseFloat(rawLat):null;const lng=(rawLng!==null&&rawLng!=='')?parseFloat(rawLng):null;return{immat:(car.gps_alias||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});if(window.mData?window.mData.pois:false){console.log('💾 Synchro POI IdeGPS...');const poisRaw=Object.values(window.mData.pois);const poiList=poisRaw.map(poi=>{if(poi.points?poi.points.length>=2:false){let sumLat=0,sumLng=0,count=0;for(let i=0;poi.points.length>i;i+=2){sumLng+=poi.points[i];sumLat+=poi.points[i+1];count++;}if(count>0){return{name:(poi.name||poi.description||'').trim(),lat:sumLat/count,lng:sumLng/count,radius:Math.max(poi.buffer?parseFloat(poi.buffer):300,200)};}}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){const resPoi=await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});if(!resPoi.ok){const errText=await resPoi.text();throw new Error('Synchro POI echouee: '+errText);}} } } else if(isGeolocDz){providerName='Geoloc.dz';const apiToken=localStorage.getItem('api_token')||sessionStorage.getItem('api_token')||'';const authHeader=apiToken.startsWith('Bearer ')?apiToken:'Bearer '+apiToken;const xsrfCookie=document.cookie.split('; ').find(row=>row.startsWith('XSRF-TOKEN='));const xsrfToken=xsrfCookie?decodeURIComponent(xsrfCookie.split('=')[1]):'';const res=await fetch('/geoBackend/api/floot/getFloot',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({groupes:'[902,924,905]',recherche:'',details:0})});if(!res.ok)throw new Error('Votre session Geoloc.dz a expiree.');const resText=await res.text();if(resText.trim().startsWith('<'))throw new Error('Votre session Geoloc.dz a expiree.');const result=JSON.parse(resText);fleet=(result.data||[]).map(car=>{const lat=car.latitude?parseFloat(car.latitude):null;const lng=car.longitude?parseFloat(car.longitude):null;const rawSp=car.vitesse??car.speed??car.vitesse_kmh??car.last_speed??null;const sp=(rawSp!==null&&rawSp!=='')?parseFloat(rawSp):null;return{immat:(car.matricule||'').trim().toUpperCase(),lat:(!isNaN(lat)?lat:null),lng:(!isNaN(lng)?lng:null),speed:(!isNaN(sp)?sp:null),gps_date:syncIso};});try{const poiRes=await fetch('/geoBackend/api/point/getInterestingPoints',{method:'POST',headers:{'Content-Type':'application/json','Authorization':authHeader,'X-XSRF-TOKEN':xsrfToken,'X-Requested-With':'XMLHttpRequest'},body:JSON.stringify({recherche:'',details:1})});if(poiRes.ok){const poiText=await poiRes.text();if(!poiText.trim().startsWith('<')){const poiResult=JSON.parse(poiText);const poiData=poiResult.data?poiResult.data:poiResult;const poiList=poiData.map(poi=>{if(poi.point_latitude!==null?poi.point_longitude!==null:false){return{name:(poi.point_designation||'').trim(),lat:parseFloat(poi.point_latitude),lng:parseFloat(poi.point_longitude),radius:Math.max(poi.point_radius?parseFloat(poi.point_radius):300,200)};}return null;}).filter(Boolean);const uniquePois=Object.values(poiList.reduce((acc,poi)=>{if(poi.name)acc[poi.name]=poi;return acc;},{}));if(uniquePois.length>0){await fetch(SUPABASE_URL+'/rest/v1/np_pois?on_conflict=name',{method:'POST',headers:{...supabaseHeaders,Prefer:'resolution=merge-duplicates'},body:JSON.stringify(uniquePois)});}}}}catch(e){console.error(e);} } console.log('Reçu '+fleet.length+' camions.');const dispoRes=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?select=v',{headers:supabaseHeaders});if(!dispoRes.ok)throw new Error('Impossible de lire la liste des camions Numiplan');const dbDispos=await dispoRes.json();const activeTrucks={};dbDispos.forEach(row=>{const vRaw=(row.v||'').trim();const vNorm=normPlate(vRaw);if(vNorm)activeTrucks[vNorm]=vRaw;});let updatedCount=0;for(const car of fleet){const cNorm=normPlate(car.immat);const targetV=cNorm?activeTrucks[cNorm]:null;if(!targetV)continue;const hasGPSData=!(car.lat===null||car.lng===null);updatedCount++;const resDispo=await fetch(SUPABASE_URL+'/rest/v1/np_dispo?v=eq.'+encodeURIComponent(targetV),{method:'PATCH',headers:supabaseHeaders,body:JSON.stringify({geoloc:hasGPSData?'ON':'OFF',geoloc_date:car.gps_date||today,lat:car.lat,lng:car.lng})});if(!resDispo.ok){const errText=await resDispo.text();throw new Error('Synchro np_dispo '+targetV+' echouee: '+errText);}}try{const logEntry=[{team:'ALL',timestamp:String(Date.now()),type:'GPS_SYNC',target:providerName,user_login:'bookmarklet',detail:{provider:providerName,updated_count:updatedCount,fleet_speeds:fleet.reduce((acc,c)=>{if(c.immat){acc[c.immat]={speed:c.speed,lat:c.lat,lng:c.lng,gps_date:c.gps_date};}return acc;},{})}}];await fetch(SUPABASE_URL+'/rest/v1/np_tracabilite',{method:'POST',headers:supabaseHeaders,body:JSON.stringify(logEntry)});}catch(eLog){console.error(eLog);}const timeStr=new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});try{let b=document.getElementById('numiplan-gps-banner');if(!b){b=document.createElement('div');b.id='numiplan-gps-banner';b.style.cssText='position:fixed;top:15px;right:15px;z-index:9999999;background:#0f172a;color:#22c55e;border:2px solid #22c55e;border-radius:10px;padding:12px 20px;font-family:sans-serif;font-size:13px;font-weight:700;box-shadow:0 8px 30px rgba(0,0,0,0.6);';document.body.appendChild(b);}b.innerHTML='🛰️ Synchro '+providerName+' Active ('+updatedCount+' camions mis à jour à '+timeStr+')';}catch(eB){}alert('✅ Synchronisation '+providerName+' réussie ! '+updatedCount+' camions actifs mis à jour sur '+fleet.length+' trouvés à '+timeStr+'.');}catch(err){alert('❌ ' + err.message);}})();" class="btn" style="background:#f59e0b;color:#000;font-weight:900;padding:10px 20px;border-radius:8px;text-decoration:none;display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:grab;box-shadow:0 4px 15px rgba(245,158,11,0.4)" title="Glissez ce bouton vers votre barre de favoris Chrome">
         🌟 Favori GPS (Glissez-moi)
       </a>
     </div>
@@ -15729,9 +16170,9 @@ function checkPointageRequired() {
     if (gpsModal) gpsModal.style.setProperty('display', 'none', 'important');
   }
 
-  // 3. Si session Admin (aucun verrou d'équipe), pas de pointage d'anomalies requis ni d'overlay
+  // 3. Si session Admin (aucun verrou d'équipe ou rôle admin), pas de pointage d'anomalies requis ni d'overlay
   const lock = sessionStorage.getItem('numiplan_team_lock');
-  if (!lock) {
+  if (!lock || lock === 'ADMIN' || (role || '').toLowerCase() === 'admin' || _un === 'ADMIN') {
     _setActionsBloqueesPointage(false);
     const modal = document.getElementById('modal-pointage-anomalies');
     if (modal) modal.style.setProperty('display', 'none', 'important');
@@ -15740,9 +16181,9 @@ function checkPointageRequired() {
     return false;
   }
 
-  // 4. Si l'équipe active n'est pas celle verrouillée (mode lecture seule), pas de blocage
+  // 4. Si l'équipe active n'est pas autorisée pour cet utilisateur (mode lecture seule), pas de blocage
   const eq = typeof window.CURRENT_EQUIPE !== 'undefined' ? window.CURRENT_EQUIPE : 'A1';
-  const isReadOnly = lock !== eq;
+  const isReadOnly = (lock === 'BL' || lock === 'DIR') || !(typeof isTeamAllowed === 'function' ? isTeamAllowed(eq) : lock === eq);
   if (isReadOnly) {
     _setActionsBloqueesPointage(false);
     const modal = document.getElementById('modal-pointage-anomalies');
@@ -16869,6 +17310,9 @@ function setEtat(idx, nouvelEtat) {
 
   truckRecord._lastEditedTs = Date.now();
   truckRecord.etat = nouvelEtat;
+  if (typeof window.syncTruckStateToNpDispo === 'function') {
+    window.syncTruckStateToNpDispo(truckRecord.v, nouvelEtat, truckRecord.chauffeur);
+  }
   if (typeof tracerAction === 'function') {
     tracerAction('DISPO', 'CHANGEMENT_ETAT', DB.dispo[idx].v, `État : "${ancienEtat}" ➔ "${nouvelEtat}"`, window.CURRENT_EQUIPE);
   }
@@ -16879,6 +17323,18 @@ function setEtat(idx, nouvelEtat) {
   renderDispo(true);
   showToast('✅ ' + DB.dispo[idx].v + ' → ' + nouvelEtat);
 }
+
+window.syncTruckStateToNpDispo = function(v, etat, chauffeur) {
+  try {
+    if (!window.supabase || !v) return;
+    const mat = String(v).trim().toUpperCase();
+    const patch = {};
+    if (etat) patch.etat = etat;
+    if (chauffeur && chauffeur !== '—') patch.chauffeur = chauffeur;
+    if (Object.keys(patch).length === 0) return;
+    window.supabase.from('np_dispo').update(patch).eq('v', mat).then(() => {}).catch(() => {});
+  } catch (e) {}
+};
 
 function validerMiniLieu(idx, nouvelEtat) {
   const lieuJ  = (document.getElementById('mini-lieuJ')  || {}).value.trim();
@@ -16898,6 +17354,9 @@ function validerMiniLieu(idx, nouvelEtat) {
   DB.dispo[idx].lieuJ  = lieuJ;
   DB.dispo[idx].lieuJ1 = lieuJ1;
   DB.dispo[idx].etat   = nouvelEtat;
+  if (typeof window.syncTruckStateToNpDispo === 'function') {
+    window.syncTruckStateToNpDispo(DB.dispo[idx].v, nouvelEtat, DB.dispo[idx].chauffeur);
+  }
   if (typeof tracerAction === 'function') {
     tracerAction('DISPO', 'CHANGEMENT_ETAT', DB.dispo[idx].v, `État : "${ancienEtat}" ➔ "${nouvelEtat}" | Lieu J: ${lieuJ} | Lieu J+1: ${lieuJ1}`, window.CURRENT_EQUIPE);
   }
@@ -17329,6 +17788,23 @@ function switchEquipe(eq) {
   renderDispo(); renderPannes(); renderNC();
   renderEquip(); renderActivite(); renderOdo(); renderCSPC();
   renderTracabilite(); renderFlashInfos(); renderArchives();
+
+  // Basculer le canal Realtime ciblé sur la nouvelle équipe affichée + fraîcheur à la demande
+  if (typeof window.reconnectRealtimeChannel === 'function') {
+    window.reconnectRealtimeChannel(true);
+  }
+  if (window.supabase && sessionStorage.getItem('numiplan_auth') === 'ok') {
+    window._lastSingleTeamFetchTs = window._lastSingleTeamFetchTs || {};
+    const nowFetch = Date.now();
+    if (nowFetch - (window._lastSingleTeamFetchTs[eq] || 0) > 15000) {
+      window._lastSingleTeamFetchTs[eq] = nowFetch;
+      window.supabase.from('numiplan_teams').select('team, payload').eq('team', eq).maybeSingle().then(({ data: freshRow }) => {
+        if (freshRow && freshRow.payload && typeof window.applyEquipeData === 'function') {
+          window.applyEquipeData(eq, freshRow.payload);
+        }
+      }).catch(() => {});
+    }
+  }
 
   // Appliquer le verrouillage d'interface si en mode lecture seule
   if (typeof window.applyTeamLockUI === 'function') {
@@ -19464,9 +19940,12 @@ function saveModifiedAnomalie() {
   }
   
   // Update in memory
+  const _editorName = (sessionStorage.getItem('numiplan_username') || 'INCONNU').toUpperCase().trim();
   dbEq.anomaliesPointees[key].motif = motif;
   dbEq.anomaliesPointees[key].justif = motif;
   dbEq.anomaliesPointees[key].detail = detail;
+  if (!dbEq.anomaliesPointees[key].pointePar) dbEq.anomaliesPointees[key].pointePar = _editorName;
+  dbEq.anomaliesPointees[key].modifiePar = _editorName;
   dbEq.anomaliesPointees[key]._lastEditedTs = Date.now();
   dbEq._localTs = Date.now();
   
@@ -20030,16 +20509,18 @@ async function saveNewPoi() {
   }
 }
 
-// Chargement périodique des vitesses en temps réel depuis le dernier log de synchro GPS
+// Chargement périodique des vitesses en temps réel depuis le dernier log de synchro GPS (limité à 1 appel / 2 min)
 window.syncLiveSpeedsFromLogs = async function() {
   try {
     if (!window.supabase) return;
+    if (Date.now() - (window._lastSyncSpeedsTs || 0) < 120000) return;
+    window._lastSyncSpeedsTs = Date.now();
     const { data, error } = await window.supabase
       .from('np_tracabilite')
       .select('detail,created_at')
       .eq('type', 'GPS_SYNC')
       .order('id', { ascending: false })
-      .limit(3);
+      .limit(2);
     if (!data || !data.length) return;
     window._LIVE_FLEET_SPEEDS = window._LIVE_FLEET_SPEEDS || {};
     const normP = s => (s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
@@ -20065,9 +20546,61 @@ window.syncLiveSpeedsFromLogs = async function() {
 };
 
 window.syncLiveGpsFromNpDispo = async function() {
+  if (Date.now() - (window._lastSyncLiveGpsTs || 0) < 30000 && Array.isArray(window._lastLiveDispos)) {
+    return window._lastLiveDispos;
+  }
+  window._lastSyncLiveGpsTs = Date.now();
   if (typeof window.syncLiveSpeedsFromLogs === 'function') {
     window.syncLiveSpeedsFromLogs().catch(() => {});
-  } try { const normP = s => (s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase(); const liveDispos = await poiSupabaseFetch('np_dispo?select=v,geoloc,geoloc_date,lat,lng'); if (!liveDispos || !liveDispos.length) return []; const activeGps = new Set(); const todayStr = new Date().toISOString().split('T')[0]; const todayTime = new Date(todayStr).getTime(); const liveMap = {}; liveDispos.forEach(d => { if (!d || !d.v) return; liveMap[normP(d.v)] = d; if (d.geoloc_date) { const gpsTime = new Date(d.geoloc_date).getTime(); const diffDays = Math.round((todayTime - gpsTime) / (1000 * 60 * 60 * 24)); if (diffDays <= 2) activeGps.add(d.v.trim().toUpperCase()); } }); window.ACTIVE_GPS_TRUCKS = activeGps; const teams = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2']; let activeModified = false; teams.forEach(eq => { const db = (eq === window.CURRENT_EQUIPE && typeof window.DB !== 'undefined') ? window.DB : window['DB_' + eq]; if (db && db.dispo) { db.dispo.forEach(r => { if (!r || !r.v) return; const matchingLive = liveMap[normP(r.v)]; if (matchingLive) { const newGeoloc = matchingLive.geoloc || 'OFF'; const newGeolocDate = matchingLive.geoloc_date || null; const newLat = matchingLive.lat !== undefined ? matchingLive.lat : null; const newLng = matchingLive.lng !== undefined ? matchingLive.lng : null; if (r.geoloc !== newGeoloc || r.geolocDate !== newGeolocDate || r.lat !== newLat || r.lng !== newLng) { if (r.lat && r.lng && (r.lat !== newLat || r.lng !== newLng)) { r._prevLat = r.lat; r._prevLng = r.lng; } r.geoloc = newGeoloc; r.geolocDate = newGeolocDate; r.lat = newLat; r.lng = newLng; if (eq === window.CURRENT_EQUIPE) activeModified = true; } } }); } }); if (activeModified && typeof renderDispo === 'function') renderDispo(); return liveDispos; } catch (err) { console.warn('Erreur syncLiveGpsFromNpDispo:', err); return []; } };
+  }
+  try {
+    const normP = s => (s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    const liveDispos = await poiSupabaseFetch('np_dispo?select=v,geoloc,geoloc_date,lat,lng');
+    if (!liveDispos || !liveDispos.length) return [];
+    window._lastLiveDispos = liveDispos;
+    const activeGps = new Set();
+    const todayStr = new Date().toISOString().split('T')[0];
+    const todayTime = new Date(todayStr).getTime();
+    const liveMap = {};
+    liveDispos.forEach(d => {
+      if (!d || !d.v) return;
+      liveMap[normP(d.v)] = d;
+      if (d.geoloc_date) {
+        const gpsTime = new Date(d.geoloc_date).getTime();
+        const diffDays = Math.round((todayTime - gpsTime) / (1000 * 60 * 60 * 24));
+        if (diffDays <= 2) activeGps.add(d.v.trim().toUpperCase());
+      }
+    });
+    window.ACTIVE_GPS_TRUCKS = activeGps;
+    const teams = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'];
+    let activeModified = false;
+    teams.forEach(eq => {
+      const db = (eq === window.CURRENT_EQUIPE && typeof window.DB !== 'undefined') ? window.DB : window['DB_' + eq];
+      if (db && db.dispo) {
+        db.dispo.forEach(r => {
+          if (!r || !r.v) return;
+          const matchingLive = liveMap[normP(r.v)];
+          if (matchingLive) {
+            const newGeoloc = matchingLive.geoloc || 'OFF';
+            const newGeolocDate = matchingLive.geoloc_date || null;
+            const newLat = matchingLive.lat !== undefined ? matchingLive.lat : null;
+            const newLng = matchingLive.lng !== undefined ? matchingLive.lng : null;
+            if (r.geoloc !== newGeoloc || r.geolocDate !== newGeolocDate || r.lat !== newLat || r.lng !== newLng) {
+              if (r.lat && r.lng && (r.lat !== newLat || r.lng !== newLng)) { r._prevLat = r.lat; r._prevLng = r.lng; }
+              r.geoloc = newGeoloc; r.geolocDate = newGeolocDate; r.lat = newLat; r.lng = newLng;
+              if (eq === window.CURRENT_EQUIPE) activeModified = true;
+            }
+          }
+        });
+      }
+    });
+    if (activeModified && typeof renderDispo === 'function') renderDispo();
+    return liveDispos;
+  } catch (err) {
+    console.warn('Erreur syncLiveGpsFromNpDispo:', err);
+    return [];
+  }
+};
 async function checkPoiAlerts() {
   if (isRegistreOrDirectionSession()) return;
   const _uRole = sessionStorage.getItem('numiplan_user_role');
@@ -20075,8 +20608,9 @@ async function checkPoiAlerts() {
   if (_uRole === 'direction_only' || _uRole === 'readonly' || _uName === 'REGISTRE' || _uName.includes('REGISTRE')) {
     return;
   }
+  window._lastPoiAlertCheckTs = Date.now();
   try {
-    await window.syncLiveGpsFromNpDispo();
+    const cachedLiveDispos = await window.syncLiveGpsFromNpDispo();
     // 1. Récupérer TOUTES les visites en cours sur TOUTES les équipes confondues (A à F)
     const activeVisitsList = await poiSupabaseFetch(`np_poi_visits?left_at=is.null`);
     if (!activeVisitsList || activeVisitsList.length === 0) return;
@@ -20098,10 +20632,12 @@ async function checkPoiAlerts() {
     }
     const blacklistPois = new Set(pois ? pois.filter(p => p.is_blacklist).map(p => p.name) : []);
 
-    // Charger les positions GPS en temps réel depuis np_dispo
-    let liveDispos = [];
+    // Réutiliser les positions GPS déjà récupérées par syncLiveGpsFromNpDispo (évite un double appel np_dispo !)
+    let liveDispos = Array.isArray(cachedLiveDispos) && cachedLiveDispos.length ? cachedLiveDispos : [];
     try {
-      liveDispos = await poiSupabaseFetch(`np_dispo?select=v,geoloc,geoloc_date,lat,lng`);
+      if (!liveDispos.length) {
+        liveDispos = await poiSupabaseFetch(`np_dispo?select=v,geoloc,geoloc_date,lat,lng`);
+      }
       
       // Initialisation de window.ACTIVE_GPS_TRUCKS pour le compteur d'alertes
       if (liveDispos && liveDispos.length > 0) {
@@ -20174,8 +20710,25 @@ async function checkPoiAlerts() {
 
     let clientAlertedSet = new Set(JSON.parse(sessionStorage.getItem('client_alerted_blacklist_ids') || '[]'));
 
+    // Construire la flotte active Sharik & Partenaire (A1..D2) pour ignorer tout camion hors-flotte
+    const normPlateFleet = s => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+    const activeFleetSet = new Set();
+    ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'].forEach(eq => {
+      const dbEq = window['DB_' + eq] || (eq === window.CURRENT_EQUIPE ? window.DB : null);
+      if (dbEq && Array.isArray(dbEq.dispo)) {
+        dbEq.dispo.forEach(r => {
+          const np = normPlateFleet(r && r.v);
+          if (np) activeFleetSet.add(np);
+        });
+      }
+    });
+
     // 3. Traiter chaque visite active
     for (const v of activeVisitsList) {
+      // Ignorer strictement tout camion n'appartenant pas à la flotte active Sharik / Partenaire
+      if (activeFleetSet.size > 0 && !activeFleetSet.has(normPlateFleet(v && v.v))) {
+        continue;
+      }
       // ⚠️ MÉCANISME AUTO-CORRECTEUR (Self-Healing) :
       const poiDef = poiMap[v.poi_name];
       const truckDispo = liveDispos ? liveDispos.find(d => d.v && v.v && d.v.trim().toUpperCase() === v.v.trim().toUpperCase()) : null;
@@ -20390,7 +20943,7 @@ function showPoiWarningModal(v) {
 }
 
 window.addEventListener('DOMContentLoaded', () => {
-  window.poiAlertsInterval = setInterval(checkPoiAlerts, 300000); // 5 min (le canal Realtime s'occupant de l'instantané)
+  window.poiAlertsInterval = setInterval(() => { if (!document.hidden) checkPoiAlerts(); }, 300000); // 5 min (uniquement si onglet actif)
   setTimeout(checkPoiAlerts, 3000);   // 3s
   
   // Horloge en temps réel pour l'encours du temps d'attente (uniquement si l'onglet POI est affiché)
@@ -20492,7 +21045,7 @@ function resumeSession() {
     loadInitialTeams();
   }
   if (!window.poiAlertsInterval) {
-    window.poiAlertsInterval = setInterval(checkPoiAlerts, 300000);
+    window.poiAlertsInterval = setInterval(() => { if (!document.hidden) checkPoiAlerts(); }, 300000);
     checkPoiAlerts();
   }
   if (!window.loadedPanneInterval) {
@@ -20915,7 +21468,55 @@ function playBlacklistAlarm() {
   }
 }
 
-function showBlacklistAlertModal(truck, client, time, team, driver) {
+window._blacklistAlertQueue = window._blacklistAlertQueue || [];
+window._currentBlacklistAlertKey = window._currentBlacklistAlertKey || null;
+window._origDocTitleBeforeAlert = window._origDocTitleBeforeAlert || document.title || 'NUMIPLAN';
+
+function _updateBlacklistQueueUI() {
+  const qLen = (window._blacklistAlertQueue || []).length;
+  const totalOpen = (document.getElementById('modal-blacklist-alert') ? 1 : 0) + qLen;
+  if (totalOpen > 0) {
+    document.title = `🚨 (${totalOpen}) ALERTE BLACKLIST — NUMIPLAN`;
+  } else {
+    document.title = window._origDocTitleBeforeAlert || 'NUMIPLAN';
+  }
+  const badge = document.getElementById('blacklist-queue-badge');
+  if (badge) {
+    if (qLen > 0) {
+      badge.style.display = 'inline-block';
+      badge.textContent = `+ ${qLen} autre${qLen > 1 ? 's' : ''} alerte${qLen > 1 ? 's' : ''} en attente`;
+    } else {
+      badge.style.display = 'none';
+    }
+  }
+}
+
+function _sendDesktopBlacklistNotification(truck, client, driver, team) {
+  try {
+    if (typeof Notification === 'undefined') return;
+    if (Notification.permission === 'granted' && document.hidden) {
+      const n = new Notification(`🚨 ALERTE CLIENT BLACKLISTÉ`, {
+        body: `Camion ${truck}${driver ? ' (' + driver + ')' : ''}${team ? ' [ÉQ. ' + team + ']' : ''} détecté chez ${client}`,
+        requireInteraction: true
+      });
+      n.onclick = () => { try { window.focus(); n.close(); } catch(e) {} };
+    }
+  } catch(e) {}
+}
+
+// Demander discrètement l'autorisation des notifications bureau au premier clic utilisateur
+if (!window._notifPermBound) {
+  window._notifPermBound = true;
+  document.addEventListener('click', () => {
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        Notification.requestPermission().catch(() => {});
+      }
+    } catch(e) {}
+  }, { once: true });
+}
+
+function showBlacklistAlertModal(truck, client, time, team, driver, fromBroadcast = false) {
   // RÈGLE STRICTE : Direction et Registre sont les mêmes -> AUCUN POPUP !
   if (typeof isRegistreOrDirectionSession === 'function' && isRegistreOrDirectionSession()) return;
   const _uRole = sessionStorage.getItem('numiplan_user_role');
@@ -20927,6 +21528,8 @@ function showBlacklistAlertModal(truck, client, time, team, driver) {
 
   // Ne jamais afficher de popup d'alerte Blacklist si le camion est en panne
   const tNorm = (truck || '').trim().toUpperCase();
+  const cNorm = (client || '').trim().toUpperCase();
+  const alertKey = `${tNorm}|${cNorm}`;
   const allTeams = ['A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'];
   for (const eq of allTeams) {
     const dbEq = window['DB_' + eq] || (eq === window.CURRENT_EQUIPE ? window.DB : null);
@@ -20939,6 +21542,30 @@ function showBlacklistAlertModal(truck, client, time, team, driver) {
     }
   }
 
+  // Si reçu via Broadcast d'un autre PC et déjà acquitté localement depuis < 25 min -> ne pas harceler en double
+  if (fromBroadcast) {
+    const lastAck = parseInt(localStorage.getItem('blacklist_ack_' + alertKey) || '0');
+    if (lastAck && (Date.now() - lastAck) < 25 * 60 * 1000) {
+      return;
+    }
+  }
+
+  // FILE D'ATTENTE ANTI-ÉCRASEMENT : si un popup est déjà affiché à l'écran, empiler cette alerte au lieu de l'écraser !
+  const existing = document.getElementById('modal-blacklist-alert');
+  if (existing) {
+    if (window._currentBlacklistAlertKey === alertKey) return;
+    if (window._blacklistAlertQueue.some(item => item.key === alertKey)) return;
+    window._blacklistAlertQueue.push({ truck, client, time, team, driver, key: alertKey });
+    _updateBlacklistQueueUI();
+    _sendDesktopBlacklistNotification(truck, client, driver, team);
+    return;
+  }
+
+  window._currentBlacklistAlertKey = alertKey;
+  _renderBlacklistAlertModal(truck, client, time, team, driver);
+}
+
+function _renderBlacklistAlertModal(truck, client, time, team, driver) {
   // TOUTES LES ÉQUIPES (A à F) ET L'ADMIN REÇOIVENT L'ALERTE (entraide inter-équipes)
   const existing = document.getElementById('modal-blacklist-alert');
   if (existing) existing.remove();
@@ -21010,12 +21637,16 @@ function showBlacklistAlertModal(truck, client, time, team, driver) {
   }
 
   const teamBadge = team ? `<span style="display:inline-block;background:#ef4444;color:#fff;padding:2px 10px;border-radius:6px;font-size:13px;font-weight:800;margin-left:8px;vertical-align:middle">ÉQUIPE ${team}</span>` : '';
+  const safeTruckArg = String(truck || '').replace(/'/g, "\\'");
+  const safeClientArg = String(client || '').replace(/'/g, "\\'");
+  const safeTeamArg = String(team || '').replace(/'/g, "\\'");
 
   const alertHtml = `
     <div id="modal-blacklist-alert" class="modal-backdrop" style="position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(239,68,68,0.45);backdrop-filter:blur(8px);z-index:999999;display:flex;align-items:center;justify-content:center">
       <div style="background:#160f12;border:3px solid #ef4444;border-radius:18px;width:92%;max-width:520px;padding:32px;box-shadow:0 0 60px rgba(239,68,68,0.7);color:#fff;text-align:center;animation:pulse-alert 1s infinite alternate">
         <div style="font-size:60px;margin-bottom:12px;animation:pulse-red 0.8s infinite alternate">🚨</div>
-        <h3 style="color:#ef4444;font-size:22px;font-weight:900;margin:0 0 14px 0;letter-spacing:1.5px;text-transform:uppercase">ALERTE CLIENT BLACKLISTÉ</h3>
+        <h3 style="color:#ef4444;font-size:22px;font-weight:900;margin:0 0 8px 0;letter-spacing:1.5px;text-transform:uppercase">ALERTE CLIENT BLACKLISTÉ</h3>
+        <div id="blacklist-queue-badge" style="display:none;background:#f59e0b;color:#000;font-size:11px;font-weight:800;padding:3px 10px;border-radius:999px;margin-bottom:12px"></div>
         
         <p style="font-size:14px;color:#eee;line-height:1.6;margin-bottom:18px">
           Le camion <strong style="color:#ff3344;font-family:monospace;font-size:19px">${truck}</strong> ${teamBadge}<br>
@@ -21036,13 +21667,15 @@ function showBlacklistAlertModal(truck, client, time, team, driver) {
           </label>
         </div>
 
-        <button id="btn-ack-blacklist" disabled onclick="confirmBlacklistAcknowledgment('${truck}', '${client}', '${team || ''}')" style="background:#4b5563;color:#9ca3af;border:none;border-radius:10px;padding:14px 28px;font-weight:800;font-size:13px;cursor:not-allowed;text-transform:uppercase;letter-spacing:1px;width:100%;transition:all 0.25s ease;display:flex;align-items:center;justify-content:center;gap:8px">
+        <button id="btn-ack-blacklist" disabled onclick="confirmBlacklistAcknowledgment('${safeTruckArg}', '${safeClientArg}', '${safeTeamArg}')" style="background:#4b5563;color:#9ca3af;border:none;border-radius:10px;padding:14px 28px;font-weight:800;font-size:13px;cursor:not-allowed;text-transform:uppercase;letter-spacing:1px;width:100%;transition:all 0.25s ease;display:flex;align-items:center;justify-content:center;gap:8px">
           🔒 Cochez la case ci-dessus pour acquitter
         </button>
       </div>
     </div>
   `;
   document.body.insertAdjacentHTML('beforeend', alertHtml);
+  _updateBlacklistQueueUI();
+  _sendDesktopBlacklistNotification(truck, client, chauffeurName, team);
   playBlacklistAlarm();
 }
 
@@ -21073,6 +21706,10 @@ window.confirmBlacklistAcknowledgment = function(truck, client, team) {
     return;
   }
   const operator = (sessionStorage.getItem('numiplan_username') || getOperatorRole() || 'Chef').toUpperCase().trim();
+  const ackKey = `${String(truck || '').trim().toUpperCase()}|${String(client || '').trim().toUpperCase()}`;
+  try {
+    localStorage.setItem('blacklist_ack_' + ackKey, Date.now().toString());
+  } catch(e) {}
   
   // Trace de l'acquittement obligatoire
   if (typeof logMouvement === 'function') {
@@ -21097,6 +21734,18 @@ window.confirmBlacklistAcknowledgment = function(truck, client, team) {
   showToast(`✅ Alerte ${client} (${truck}) formellement prise en compte par ${operator}.`);
   const modal = document.getElementById('modal-blacklist-alert');
   if (modal) modal.remove();
+  window._currentBlacklistAlertKey = null;
+
+  // Afficher automatiquement l'alerte suivante de la file d'attente s'il y en a
+  if (Array.isArray(window._blacklistAlertQueue) && window._blacklistAlertQueue.length > 0) {
+    const nextAlert = window._blacklistAlertQueue.shift();
+    window._currentBlacklistAlertKey = nextAlert.key;
+    setTimeout(() => {
+      _renderBlacklistAlertModal(nextAlert.truck, nextAlert.client, nextAlert.time, nextAlert.team, nextAlert.driver);
+    }, 250);
+  } else {
+    _updateBlacklistQueueUI();
+  }
 };
 
 window.toggleCspcAckBtn = function(chk) {
@@ -26359,7 +27008,17 @@ async function executerTransfertMultipleDispo() {
   moveLinkedItems('gasoil', g => immatSet.has((g.vehicule || '').trim().toUpperCase()));
   moveLinkedItems('equip', e => immatSet.has((e.tr || '').trim().toUpperCase()));
   moveLinkedItems('activite', a => immatSet.has((a.tr || '').trim().toUpperCase()));
-  moveLinkedItems('odo', o => immatSet.has((o.v || '').trim().toUpperCase()));
+  if (typeof window.mergeTransferOdoItems === 'function') {
+    const vehMapForOdo = {};
+    vehObjsToTransfer.forEach(vd => {
+      const np = String(vd && vd.v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+      if (np) vehMapForOdo[np] = { v: vd.v, chauffeur: vd.chauffeur || '' };
+    });
+    const normImmatSet = new Set(Array.from(immatSet).map(x => String(x || '').replace(/[^A-Z0-9]/gi, '').toUpperCase()));
+    window.mergeTransferOdoItems(srcData, destData, normImmatSet, vehMapForOdo);
+  } else {
+    moveLinkedItems('odo', o => immatSet.has((o.v || '').trim().toUpperCase()));
+  }
   moveLinkedItems('cspc', c => immatSet.has((c.v || '').trim().toUpperCase()));
   moveLinkedItems('nc', r => {
     const sh = (r.sharik || '').trim().toUpperCase();
@@ -26374,18 +27033,91 @@ async function executerTransfertMultipleDispo() {
     return ch && transferredChauffeurs.has(ch) && !stillInSrcChauffeurs.has(ch);
   });
 
-  // Synchroniser DB actif
-  Object.keys(DB).forEach(k => delete DB[k]);
-  Object.assign(DB, cloneTeamData(srcData, emptyTeamData()));
+  // Marquer les plaques transférées en tombstone dans srcData.deleted_trucks (empêche tout autre PC ouvert sur srcEq de les ressusciter !)
+  // et nettoyer destData.deleted_trucks pour autoriser un transfert retour ultérieur
+  if (!Array.isArray(srcData.deleted_trucks)) srcData.deleted_trucks = [];
+  if (!Array.isArray(destData.deleted_trucks)) destData.deleted_trucks = [];
+  immatSet.forEach(imm => {
+    if (!srcData.deleted_trucks.includes(imm)) srcData.deleted_trucks.push(imm);
+    destData.deleted_trucks = destData.deleted_trucks.filter(x => (x || '').trim().toUpperCase() !== imm);
+    if (window._deletedDispoTrucks) window._deletedDispoTrucks.delete(imm);
+  });
 
   // 1 seule trace globale pour ne pas saturer np_tracabilite
   if (typeof tracerAction === 'function') {
     tracerAction('TRANSFERT', 'TRANSFERT_GROUPE', `${vehObjsToTransfer.length} camions`, `Transfert groupé de ${vehObjsToTransfer.length} camion(s) de ${srcEq} vers ${destEq} : ${selectedImmats.slice(0, 8).join(', ')}${selectedImmats.length > 8 ? '...' : ''}`, destEq);
   }
 
-  // Sauvegarder en 1 seule requête par équipe vers Supabase numiplan_teams
-  saveTeamDB(srcEq, srcData);
-  saveTeamDB(destEq, destData);
+  // Mise à jour atomique en mémoire + horodatage + annulation de tout debounce en cours
+  const nowTs = Date.now();
+  const nowISO = new Date().toISOString();
+  const username = (sessionStorage.getItem('numiplan_username') || 'OPERATEUR').toUpperCase().trim();
+
+  srcData._localTs = nowTs;
+  srcData._clientId = window._NUMIPLAN_CLIENT_ID;
+  srcData._last_edited_by = username;
+  srcData._last_edited_at = nowISO;
+
+  destData._localTs = nowTs;
+  destData._clientId = window._NUMIPLAN_CLIENT_ID;
+  destData._last_edited_by = username;
+  destData._last_edited_at = nowISO;
+
+  const cleanSrcPayload = cloneEquipePayload(srcData);
+  const cleanDestPayload = cloneEquipePayload(destData);
+  window['DB_' + srcEq] = cleanSrcPayload;
+  window['DB_' + destEq] = cleanDestPayload;
+
+  // Synchroniser DB actif
+  Object.keys(DB).forEach(k => delete DB[k]);
+  Object.assign(DB, cloneTeamData(cleanSrcPayload, emptyTeamData()));
+
+  if (!window._baseCloudDB) window._baseCloudDB = {};
+  window._baseCloudDB[srcEq] = cloneEquipePayload(cleanSrcPayload);
+  window._baseCloudDB[destEq] = cloneEquipePayload(cleanDestPayload);
+  if (!window._lastCloudTs) window._lastCloudTs = {};
+  window._lastCloudTs[srcEq] = nowTs;
+  window._lastCloudTs[destEq] = nowTs;
+  if (!window._lastLocalSaveTs) window._lastLocalSaveTs = {};
+  window._lastLocalSaveTs[srcEq] = nowTs;
+  window._lastLocalSaveTs[destEq] = nowTs;
+
+  if (window._teamSaveTimers) {
+    clearTimeout(window._teamSaveTimers[srcEq]);
+    clearTimeout(window._teamSaveTimers[destEq]);
+  }
+  if (typeof scheduleLocalStorageSave === 'function') {
+    scheduleLocalStorageSave(100);
+  }
+
+  // Sauvegarde atomique directe dans Supabase (1 écriture par équipe, sans OCC qui ressusciterait les camions)
+  if (window.supabase) {
+    try {
+      if (typeof ensureSupabaseAuth === 'function') await ensureSupabaseAuth();
+      const FILE_KEYS = ['assuranceTrFile','assuranceRmFile','assuranceTrFileType','assuranceRmFileType'];
+      const stripFiles = (arr) => (arr || []).map(item => {
+        const clean = Object.assign({}, item);
+        FILE_KEYS.forEach(k => delete clean[k]);
+        return clean;
+      });
+      const srcCloud = Object.assign({}, cleanSrcPayload, { dispo: stripFiles(cleanSrcPayload.dispo), activite: stripFiles(cleanSrcPayload.activite) });
+      const destCloud = Object.assign({}, cleanDestPayload, { dispo: stripFiles(cleanDestPayload.dispo), activite: stripFiles(cleanDestPayload.activite) });
+      const [resSrc, resDest] = await Promise.all([
+        window.supabase.from('numiplan_teams').upsert({ team: srcEq, payload: srcCloud, updated_at: nowISO }),
+        window.supabase.from('numiplan_teams').upsert({ team: destEq, payload: destCloud, updated_at: nowISO })
+      ]);
+      if (resSrc.error || resDest.error) {
+        console.error('[Transfert groupé] Erreur Supabase:', resSrc.error, resDest.error);
+        showToast('⚠️ Erreur synchro Cloud lors du transfert, nouvel essai en cours...', true);
+        saveTeamDB(srcEq, srcData);
+        saveTeamDB(destEq, destData);
+      }
+    } catch (errTr) {
+      console.error('[Transfert groupé] Exception:', errTr);
+      saveTeamDB(srcEq, srcData);
+      saveTeamDB(destEq, destData);
+    }
+  }
 
   // Mettre à jour le champ team dans np_dispo en 1 seule requête groupée
   if (window.supabase && selectedImmats.length > 0) {
