@@ -642,98 +642,72 @@
         }
 
         poisList = _cachedPoiMasterList || [];
-        activeVisits = activeRes.data || [];
-        historyVisits = histRes.data || [];
+        const normPlate = s => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
 
         const dispoMap = {};
         (dispoRes.data || []).forEach(d => {
-          if (d.v) dispoMap[d.v.trim().toUpperCase()] = { ...d };
+          const np = normPlate(d && d.v);
+          if (np) dispoMap[np] = { ...d };
         });
 
-        // Synchronisation légère avec uniquement la clé `dispo` de numiplan_teams (A1..D2 uniquement)
+        // Flotte officielle Sharik & Partenaire uniquement (équipes A1..D2 dans numiplan_teams)
+        const activeFleetSet = new Set();
         const teamsData = (_cachedTeamsDispoRows || []).slice();
         teamsData.forEach(t => {
           const teamName = t.team || '';
           const dispoList = Array.isArray(t.dispo) ? t.dispo : [];
           dispoList.forEach(item => {
             const mat = (item.v || '').trim().toUpperCase();
-            if (!mat) return;
-            if (!dispoMap[mat]) {
-              dispoMap[mat] = { v: mat };
+            const np = normPlate(mat);
+            if (!np) return;
+            activeFleetSet.add(np);
+            if (!dispoMap[np]) {
+              dispoMap[np] = { v: mat };
             }
-            if (item.chauffeur) dispoMap[mat].chauffeur = item.chauffeur;
-            if (item.etat) dispoMap[mat].etat = item.etat;
-            if (teamName) dispoMap[mat].team = teamName[0];
+            if (item.chauffeur) dispoMap[np].chauffeur = item.chauffeur;
+            if (item.etat) dispoMap[np].etat = item.etat;
+            if (teamName) dispoMap[np].team = teamName[0];
           });
         });
+
+        // Filtrer STRICTEMENT sur la flotte active Sharik & Partenaire (exclure tout camion hors-flotte)
+        const isFleetTruck = (vObj) => {
+          if (activeFleetSet.size === 0) return true; // garde-fou si numiplan_teams indisponible
+          const np = normPlate(vObj && vObj.v);
+          return np && activeFleetSet.has(np);
+        };
+
+        activeVisits = (activeRes.data || []).filter(isFleetTruck);
+        historyVisits = (histRes.data || []).filter(isFleetTruck);
 
         // Compléter les visites actives avec chauffeur, durée et agence
         const now = new Date();
         activeVisits.forEach(v => {
           const arr = new Date(v.arrived_at);
           v.duration_hours = (now - arr) / (1000 * 3600);
-          const d = dispoMap[(v.v || '').trim().toUpperCase()];
+          const d = dispoMap[normPlate(v.v)];
           v.chauffeur = d?.chauffeur || '—';
           v.etat = d?.etat || '';
-          if (!v.team && d?.team) v.team = d.team;
+          if (d?.team) v.team = d.team;
         });
 
-    poisList = _cachedPoiMasterList || [];
-    const normPlate = s => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+        // Compléter également l'historique avec chauffeur et agence
+        historyVisits.forEach(v => {
+          const d = dispoMap[normPlate(v.v)];
+          if (d?.chauffeur && !v.chauffeur) v.chauffeur = d.chauffeur;
+          if (d?.team) v.team = d.team;
+        });
 
-    const dispoMap = {};
-    (dispoRes.data || []).forEach(d => {
-      const np = normPlate(d && d.v);
-      if (np) dispoMap[np] = { ...d };
-    });
+        // Remplir dynamiquement les filtres d'agence avec compteurs
+        populateAgencyFilters();
 
-    // Flotte officielle Sharik & Partenaire uniquement (équipes A1..D2 dans numiplan_teams)
-    const activeFleetSet = new Set();
-    const teamsData = (_cachedTeamsDispoRows || []).slice();
-    teamsData.forEach(t => {
-      const teamName = t.team || '';
-      const dispoList = Array.isArray(t.dispo) ? t.dispo : [];
-      dispoList.forEach(item => {
-        const mat = (item.v || '').trim().toUpperCase();
-        const np = normPlate(mat);
-        if (!np) return;
-        activeFleetSet.add(np);
-        if (!dispoMap[np]) {
-          dispoMap[np] = { v: mat };
-        }
-        if (item.chauffeur) dispoMap[np].chauffeur = item.chauffeur;
-        if (item.etat) dispoMap[np].etat = item.etat;
-        if (teamName) dispoMap[np].team = teamName[0];
-      });
-    });
+        // KPIs
+        document.getElementById('kpi-total-pois').textContent = poisList.length.toLocaleString('fr-FR');
+        document.getElementById('kpi-waiting').textContent = activeVisits.length;
+        const alertsCount = activeVisits.filter(v => v.duration_hours >= 2.0).length;
+        document.getElementById('kpi-alerts').textContent = alertsCount;
 
-    // Filtrer STRICTEMENT sur la flotte active Sharik & Partenaire (exclure tout camion hors-flotte)
-    const isFleetTruck = (vObj) => {
-      if (activeFleetSet.size === 0) return true; // garde-fou si numiplan_teams indisponible
-      const np = normPlate(vObj && vObj.v);
-      return np && activeFleetSet.has(np);
-    };
-
-    activeVisits = (activeRes.data || []).filter(isFleetTruck);
-    historyVisits = (histRes.data || []).filter(isFleetTruck);
-
-    // Compléter les visites actives avec chauffeur, durée et agence
-    const now = new Date();
-    activeVisits.forEach(v => {
-      const arr = new Date(v.arrived_at);
-      v.duration_hours = (now - arr) / (1000 * 3600);
-      const d = dispoMap[normPlate(v.v)];
-      v.chauffeur = d?.chauffeur || '—';
-      v.etat = d?.etat || '';
-      if (d?.team) v.team = d.team;
-    });
-
-    // Compléter également l'historique avec chauffeur et agence
-    historyVisits.forEach(v => {
-      const d = dispoMap[normPlate(v.v)];
-      if (d?.chauffeur && !v.chauffeur) v.chauffeur = d.chauffeur;
-      if (d?.team) v.team = d.team;
-    });
+        document.getElementById('poi-meta').textContent = `Dernière synchronisation GPS : ${new Date().toLocaleTimeString('fr-FR')} · ${activeVisits.length} camion(s) sur site`;
 
         renderActiveTable();
         renderHistoryTable();
