@@ -1284,7 +1284,6 @@ function renderSegmentsErpPage() {
       tr.chauffeur = s.affrete || s.cond1;
     }
     tr.totalAchat += (Number(s.achat) || 0);
-    tr.totalKmExpl += (Number(s.kmExpl) || 0);
 
     // Clé de dédoublonnage voyage (Groupage ou Jumelage du même jour)
     let tripKey = '';
@@ -1335,7 +1334,8 @@ function renderSegmentsErpPage() {
       if (s.villeDep && !tp.villesDep.includes(s.villeDep)) tp.villesDep.push(s.villeDep);
       if (s.villeArr && !tp.villesArr.includes(s.villeArr)) tp.villesArr.push(s.villeArr);
       tp.achat += (Number(s.achat) || 0);
-      tp.kmExpl += (Number(s.kmExpl) || 0);
+      // Voyage groupé / jumelé : ne pas cumuler 2x les KM Exploitation du même groupage !
+      tp.kmExpl = Math.max(tp.kmExpl, Number(s.kmExpl) || 0);
       tp.segments.push(s);
       if (s.etatCmd === 'CHARGE' || (tp.etatCmd !== 'CHARGE' && s.etatCmd === 'LIVRE')) {
         tp.etatCmd = s.etatCmd;
@@ -1346,6 +1346,8 @@ function renderSegmentsErpPage() {
 
   // 3. Évaluer chaque Voyage (Dépassement 24h pour CHARGÉ + Confirmation POI)
   trucksMap.forEach(tr => {
+    // Total KM Exploitation dédoublonné par voyage (sans double comptage des groupages/jumelages)
+    tr.totalKmExpl = Array.from(tr.tripsMap.values()).reduce((sum, tp) => sum + (Number(tp.kmExpl) || 0), 0);
     const pNorm = normErpPlate(tr.tracteur);
     const truckVisits = visitsByPlate.get(pNorm) || [];
     const truckPannes = (pannesByPlate.get(pNorm) || []).slice().sort((a, b) => String(b._isoDate || b.date || '').localeCompare(String(a._isoDate || a.date || '')));
