@@ -649,7 +649,6 @@
           let segs = [];
           let from = 0;
           while (true) {
-            const { data, error } = await sb.from('np_segments_erp').select('tracteur, date, km_expl').range(from, from + 999);
             const { data, error } = await sb.from('np_segments_erp').select('tracteur, date, km_expl, groupage, jumlage').range(from, from + 999);
             if (error || !data || data.length === 0) break;
             segs = segs.concat(data);
@@ -678,24 +677,22 @@
             if (!minSegDate || dt < minSegDate) minSegDate = dt;
             if (!maxSegDate || dt > maxSegDate) maxSegDate = dt;
           }
-          if (pNorm && km > 0) {
-            allSegmentsKmList.push({ plate: pNorm, plateNoZero: pNorm.replace(/^0+/, ''), date: dt, km });
-            if (!pNorm || km <= 0) return;
-            const noZ = pNorm.replace(/^0+/, '');
-            if (grp) {
-              const gKey = pNorm + '|' + grp;
-              const prev = groupedTripMap.get(gKey);
-              if (!prev) {
-                groupedTripMap.set(gKey, { plate: pNorm, plateNoZero: noZ, date: dt, km, groupage: grp });
-              } else {
-                // Même groupage : ne pas cumuler ! Garder le KM du voyage (max) et la date la plus récente si manquante
-                if (km > prev.km) prev.km = km;
-                if (!prev.date && dt) prev.date = dt;
-              }
-            } else if (jum !== 'OUI') {
-              allSegmentsKmList.push({ plate: pNorm, plateNoZero: noZ, date: dt, km, groupage: '' });
+          if (!pNorm || km <= 0) return;
+          const noZ = pNorm.replace(/^0+/, '');
+          if (grp) {
+            const gKey = pNorm + '|' + grp;
+            const prev = groupedTripMap.get(gKey);
+            if (!prev) {
+              groupedTripMap.set(gKey, { plate: pNorm, plateNoZero: noZ, date: dt, km, groupage: grp });
+            } else {
+              // Même groupage : ne pas cumuler ! Garder le KM du voyage (max) et la date la plus récente si manquante
+              if (km > prev.km) prev.km = km;
+              if (!prev.date && dt) prev.date = dt;
             }
-          });
+          } else if (jum !== 'OUI') {
+            allSegmentsKmList.push({ plate: pNorm, plateNoZero: noZ, date: dt, km, groupage: '' });
+          }
+        });
         groupedTripMap.forEach(item => allSegmentsKmList.push(item));
         segmentsDateRange = { min: minSegDate, max: maxSegDate };
 
