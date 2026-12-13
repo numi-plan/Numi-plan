@@ -412,7 +412,7 @@
         title="Afficher uniquement les compteurs anormaux">
         <div class="kpi-title" style="color:#f87171">⚠️ Anomalies de Compteur</div>
         <div class="kpi-val mono" id="kpi-anomalies" style="color:#ef4444">—</div>
-        <div class="kpi-sub">Compteurs en baisse / régression</div>
+        <div class="kpi-sub">Baisse ou plafond &gt; 5 000 km / 7j</div>
       </div>
     </div>
 
@@ -439,10 +439,13 @@
         </div>
 
         <div style="display:flex;align-items:center;gap:6px;padding-left:10px;border-left:1px solid var(--border)">
-          <label style="font-size:11px;font-weight:700;color:#38bdf8" title="Filtrer les dates des KM Facturés (KM Exploitation - Voyages & Segments)">KM Facturé :</label>
-          <input type="date" id="flt-km-start" class="input-control" style="padding:6px 8px;font-size:11px" onchange="renderOdoTable()">
+          <label style="font-size:11px;font-weight:700;color:#38bdf8"
+            title="Filtrer les dates des KM Facturés (KM Exploitation - Voyages & Segments)">KM Facturé :</label>
+          <input type="date" id="flt-km-start" class="input-control" style="padding:6px 8px;font-size:11px"
+            onchange="renderOdoTable()">
           <span style="color:var(--txt3)">➔</span>
-          <input type="date" id="flt-km-end" class="input-control" style="padding:6px 8px;font-size:11px" onchange="renderOdoTable()">
+          <input type="date" id="flt-km-end" class="input-control" style="padding:6px 8px;font-size:11px"
+            onchange="renderOdoTable()">
         </div>
       </div>
 
@@ -553,6 +556,60 @@
     let segmentsDateRange = { min: '', max: '' };
     let pannesByPlate = {};
 
+    // ── PLAFOND KM PARCOURUS : max 5 000 km pour 7 jours (~714 km/jour) ──
+    const ODO_MAX_KM_PER_WEEK = 5000;
+    function getOdoDaysBetween(d1Str, d2Str) {
+      if (!d1Str || !d2Str) return 7;
+      const d1 = new Date(String(d1Str).slice(0, 10) + 'T00:00:00');
+      const d2 = new Date(String(d2Str).slice(0, 10) + 'T00:00:00');
+      if (isNaN(d1.getTime()) || isNaN(d2.getTime())) return 7;
+      return Math.max(1, Math.abs(Math.round((d2 - d1) / (1000 * 3600 * 24))));
+    }
+    function getMaxAllowedKm(d1Str, d2Str) {
+      const days = getOdoDaysBetween(d1Str, d2Str);
+      return Math.round((days / 7) * ODO_MAX_KM_PER_WEEK);
+    }
+    function evaluateOdoRow(r, weeksSubset) {
+      const vals = r.vals || [];
+      const pts = [];
+      weeksSubset.forEach(w => {
+        const idx = allWeeks.indexOf(w);
+        const val = (idx >= 0 && vals[idx] != null) ? parseFloat(vals[idx]) : NaN;
+        if (!isNaN(val) && val > 1000) pts.push({ w, val });
+      });
+      let isRegression = false;
+      let isOverflow = false;
+      let overflowReason = '';
+      for (let i = 1; i < pts.length; i++) {
+        const stepDelta = pts[i].val - pts[i - 1].val;
+        if (stepDelta < 0) {
+          isRegression = true;
+        } else {
+          const stepDays = getOdoDaysBetween(pts[i - 1].w, pts[i].w);
+          const stepMax = getMaxAllowedKm(pts[i - 1].w, pts[i].w);
+          if (stepDelta > stepMax) {
+            isOverflow = true;
+            overflowReason = `${pts[i - 1].w} → ${pts[i].w} (${stepDays}j) : +${Math.round(stepDelta).toLocaleString('fr-FR')} km > plafond ${stepMax.toLocaleString('fr-FR')} km`;
+          }
+        }
+      }
+      let delta = 0;
+      let periodMax = ODO_MAX_KM_PER_WEEK;
+      if (pts.length >= 2) {
+        delta = pts[pts.length - 1].val - pts[0].val;
+        const spanDays = getOdoDaysBetween(pts[0].w, pts[pts.length - 1].w);
+        periodMax = getMaxAllowedKm(pts[0].w, pts[pts.length - 1].w);
+        if (delta > periodMax) {
+          isOverflow = true;
+          if (!overflowReason) {
+            overflowReason = `${pts[0].w} → ${pts[pts.length - 1].w} (${spanDays}j) : +${Math.round(delta).toLocaleString('fr-FR')} km > plafond ${periodMax.toLocaleString('fr-FR')} km`;
+          }
+        }
+        if (delta < 0) delta = 0;
+      }
+      return { pts, delta, isRegression, isOverflow, periodMax, overflowReason };
+    }
+
     function showToast(msg, isError = false) {
       const t = document.getElementById('toast');
       if (!t) return;
@@ -587,11 +644,13 @@
         showToast('⏳ Récupération des relevés odométriques...');
 
         // Charger les équipes + la colonne KM EXPLOITATION depuis Voyages & Segments (np_segments_erp)
+        // Dédoublonné par N° de groupage (un voyage groupé / jumelé n'est compté qu'une seule fois)
         const fetchAllSegmentsKm = async () => {
           let segs = [];
           let from = 0;
           while (true) {
             const { data, error } = await sb.from('np_segments_erp').select('tracteur, date, km_expl').range(from, from + 999);
+            const { data, error } = await sb.from('np_segments_erp').select('tracteur, date, km_expl, groupage, jumlage').range(from, from + 999);
             if (error || !data || data.length === 0) break;
             segs = segs.concat(data);
             if (data.length < 1000) break;
@@ -608,18 +667,36 @@
         const normPlate = s => String(s || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
         allSegmentsKmList = [];
         let minSegDate = '', maxSegDate = '';
+        const groupedTripMap = new Map(); // plate|groupage -> { plate, plateNoZero, date, km, groupage }
         (segRows || []).forEach(s => {
           const pNorm = normPlate(s.tracteur);
           const km = Number(s.km_expl || 0);
           const dt = String(s.date || '').substring(0, 10);
+          const grp = String(s.groupage || '').trim().toUpperCase();
+          const jum = String(s.jumlage || '').trim().toUpperCase();
           if (dt) {
             if (!minSegDate || dt < minSegDate) minSegDate = dt;
             if (!maxSegDate || dt > maxSegDate) maxSegDate = dt;
           }
           if (pNorm && km > 0) {
             allSegmentsKmList.push({ plate: pNorm, plateNoZero: pNorm.replace(/^0+/, ''), date: dt, km });
-          }
-        });
+            if (!pNorm || km <= 0) return;
+            const noZ = pNorm.replace(/^0+/, '');
+            if (grp) {
+              const gKey = pNorm + '|' + grp;
+              const prev = groupedTripMap.get(gKey);
+              if (!prev) {
+                groupedTripMap.set(gKey, { plate: pNorm, plateNoZero: noZ, date: dt, km, groupage: grp });
+              } else {
+                // Même groupage : ne pas cumuler ! Garder le KM du voyage (max) et la date la plus récente si manquante
+                if (km > prev.km) prev.km = km;
+                if (!prev.date && dt) prev.date = dt;
+              }
+            } else if (jum !== 'OUI') {
+              allSegmentsKmList.push({ plate: pNorm, plateNoZero: noZ, date: dt, km, groupage: '' });
+            }
+          });
+        groupedTripMap.forEach(item => allSegmentsKmList.push(item));
         segmentsDateRange = { min: minSegDate, max: maxSegDate };
 
         teamsData = {};
@@ -753,11 +830,13 @@
         return true;
       });
 
-      // Détection des anomalies (compteur qui recule)
+      // Détection des anomalies (compteur qui recule OU dépassement plafond 5 000 km / 7 jours)
       const anomalyPlates = new Set();
+      const rowEvalCache = new Map();
       allOdoList.forEach(r => {
-        const vals = (r.vals || []).map(v => parseFloat(v)).filter(v => !isNaN(v) && v > 1000);
-        for (let i = 1; i < vals.length; i++) { if (vals[i] < vals[i - 1]) { anomalyPlates.add(r.v); break; } }
+        const ev = evaluateOdoRow(r, activeWeeks);
+        rowEvalCache.set(r.v, ev);
+        if (ev.isRegression || ev.isOverflow) anomalyPlates.add(r.v);
       });
       document.getElementById('kpi-anomalies').textContent = anomalyPlates.size; const filtered = allOdoList.filter(r => {
         if (fltTeam !== 'ALL' && r._team !== fltTeam) return false;
@@ -774,44 +853,36 @@
       document.getElementById('odo-meta').textContent = `Consolidé · ${activeWeeks.length} semaines affichées
         (${activeWeeks[0] || '—'} à ${activeWeeks[activeWeeks.length - 1] || '—'})`;
 
-        // Calcul des KM Facturés depuis la colonne "KM Exploitation" de Voyages & Segments (filtré par dates KM Facturé)
-        const kmStart = (document.getElementById('flt-km-start') || {}).value || '';
-        const kmEnd = (document.getElementById('flt-km-end') || {}).value || '';
-        const kmExplByPlate = {};
-        const kmExplByPlateNoZero = {};
-        allSegmentsKmList.forEach(seg => {
-          if (kmStart && (!seg.date || seg.date < kmStart)) return;
-          if (kmEnd && (!seg.date || seg.date > kmEnd)) return;
-          kmExplByPlate[seg.plate] = (kmExplByPlate[seg.plate] || 0) + seg.km;
-          if (seg.plateNoZero) {
-            kmExplByPlateNoZero[seg.plateNoZero] = (kmExplByPlateNoZero[seg.plateNoZero] || 0) + seg.km;
-          }
-        });
-        const getKmFacture = (plateStr) => {
-          const n = String(plateStr || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
-          if (!n) return 0;
-          if (kmExplByPlate[n] !== undefined) return kmExplByPlate[n];
-          const noZ = n.replace(/^0+/, '');
-          return (noZ && kmExplByPlateNoZero[noZ] !== undefined) ? kmExplByPlateNoZero[noZ] : 0;
-        };
+      // Calcul des KM Facturés depuis la colonne "KM Exploitation" de Voyages & Segments (filtré par dates KM Facturé)
+      const kmStart = (document.getElementById('flt-km-start') || {}).value || '';
+      const kmEnd = (document.getElementById('flt-km-end') || {}).value || '';
+      const kmExplByPlate = {};
+      const kmExplByPlateNoZero = {};
+      allSegmentsKmList.forEach(seg => {
+        if (kmStart && (!seg.date || seg.date < kmStart)) return;
+        if (kmEnd && (!seg.date || seg.date > kmEnd)) return;
+        kmExplByPlate[seg.plate] = (kmExplByPlate[seg.plate] || 0) + seg.km;
+        if (seg.plateNoZero) {
+          kmExplByPlateNoZero[seg.plateNoZero] = (kmExplByPlateNoZero[seg.plateNoZero] || 0) + seg.km;
+        }
+      });
+      const getKmFacture = (plateStr) => {
+        const n = String(plateStr || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+        if (!n) return 0;
+        if (kmExplByPlate[n] !== undefined) return kmExplByPlate[n];
+        const noZ = n.replace(/^0+/, '');
+        return (noZ && kmExplByPlateNoZero[noZ] !== undefined) ? kmExplByPlateNoZero[noZ] : 0;
+      };
 
-      // Calcul des métriques globales selon la formule exacte de Numiplan
+      // Calcul des métriques globales (en excluant les compteurs hors plafond > 5 000 km/7j ou en régression)
       let totalKm = 0;
       let totalFact = 0;
       let totalOdo = 0;
 
       filtered.forEach(r => {
-        const vals = (r.vals || []);
-        const validVals = activeWeeks.map(w => {
-          const idx = allWeeks.indexOf(w);
-          return idx >= 0 ? parseFloat(vals[idx]) : NaN;
-        }).filter(v => !isNaN(v) && v > 1000);
-
-        let deltaVal = 0;
-        if (validVals.length >= 2) {
-          const d = validVals[validVals.length - 1] - validVals[0];
-          if (d > 0 && d <= 50000) { totalKm += d; deltaVal = d; }
-        }
+        const ev = rowEvalCache.get(r.v) || evaluateOdoRow(r, activeWeeks);
+        const deltaVal = (!ev.isOverflow && !ev.isRegression && ev.delta > 0) ? ev.delta : 0;
+        if (deltaVal > 0) totalKm += deltaVal;
         const kmFact = getKmFacture(r.v);
         if (deltaVal > 0 && kmFact > 0) {
           totalFact += kmFact;
@@ -819,13 +890,13 @@
         }
       });
 
-          const tabRac = totalOdo > 0 ? (totalFact / totalOdo) * 100 : 0;
-          document.getElementById('kpi-total-km').textContent = Math.round(totalKm).toLocaleString('fr-FR') + ' km';
-          document.getElementById('kpi-rac-global').textContent = tabRac > 0 ? tabRac.toFixed(1) + ' %' : '—';
-          const dispMin = kmStart || segmentsDateRange.min || '';
-          const dispMax = kmEnd || segmentsDateRange.max || '';
-          const segRangeLabel = (dispMin || dispMax) ? ` · Du ${dispMin || '…'} au ${dispMax || '…'}` : '';
-          document.getElementById('kpi-rac-sub').textContent = `KM Exploitation : ${Math.round(totalFact).toLocaleString('fr-FR')} km${segRangeLabel}`;
+      const tabRac = totalOdo > 0 ? (totalFact / totalOdo) * 100 : 0;
+      document.getElementById('kpi-total-km').textContent = Math.round(totalKm).toLocaleString('fr-FR') + ' km';
+      document.getElementById('kpi-rac-global').textContent = tabRac > 0 ? tabRac.toFixed(1) + ' %' : '—';
+      const dispMin = kmStart || segmentsDateRange.min || '';
+      const dispMax = kmEnd || segmentsDateRange.max || '';
+      const segRangeLabel = (dispMin || dispMax) ? ` · Du ${dispMin || '…'} au ${dispMax || '…'}` : '';
+      document.getElementById('kpi-rac-sub').textContent = `KM Exploitation : ${Math.round(totalFact).toLocaleString('fr-FR')} km${segRangeLabel}`;
 
       // Header
       const headTr = document.getElementById('odo-thead-tr');
@@ -870,16 +941,18 @@
           return `<td style="text-align:right;color:var(--txt-dim)">—</td>`;
         }).join('');
 
-        if (firstVal !== null && lastVal !== null && lastVal >= firstVal) {
-          delta = lastVal - firstVal;
-        }
+        const ev = rowEvalCache.get(r.v) || evaluateOdoRow(r, activeWeeks);
+        delta = ev.delta;
 
         const norm = String(r.v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
         const kmFact = getKmFacture(r.v);
-        const racPct = (delta > 0 && kmFact > 0) ? (kmFact / delta) * 100 : 0;
+        const validDelta = (!ev.isOverflow && !ev.isRegression && delta > 0) ? delta : 0;
+        const racPct = (validDelta > 0 && kmFact > 0) ? (kmFact / validDelta) * 100 : 0;
 
         let racBadge = '<span style="color:var(--txt3)">—</span>';
-        if (racPct > 0) {
+        if (ev.isOverflow) {
+          racBadge = `<span style="color:#f87171;font-weight:800;background:rgba(239,68,68,0.18);border:1px solid #ef4444;padding:2px 7px;border-radius:4px;font-size:10px" title="${ev.overflowReason.replace(/"/g, '&quot;')}">⛔ Hors plafond</span>`;
+        } else if (racPct > 0) {
           if (racPct < 40) {
             racBadge = `<span
             style="color:#f87171;font-weight:800;background:rgba(239,68,68,0.15);border:1px solid #ef4444;padding:2px 7px;border-radius:4px"
@@ -904,18 +977,21 @@
         }
 
         const isAnomaly = anomalyPlates.has(r.v);
+        const anomTooltip = ev.isOverflow ? ev.overflowReason : 'Compteur en régression';
+        const deltaCellHtml = ev.isOverflow
+          ? `<span style="color:#f87171;font-weight:800;background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.5);padding:2px 6px;border-radius:4px;font-size:11px" title="${ev.overflowReason.replace(/"/g, '&quot;')}">⛔ +${Math.round(delta).toLocaleString('fr-FR')}</span>`
+          : (delta > 0 ? '+' + Math.round(delta).toLocaleString('fr-FR') : '—');
 
         return `
               <tr style="${isAnomaly ? 'background:rgba(239,68,68,0.08);border-left:4px solid #ef4444' : ''}">
                 <td style="font-family:'JetBrains Mono',monospace;font-weight:700;color:#38bdf8">${r.v} ${isAnomaly ?
-            '<span title="Compteur en régression">⚠️</span>' : ''}</td>
+            `<span title="${anomTooltip.replace(/"/g, '&quot;')}">⚠️</span>` : ''}</td>
                 <td>${r.chauffeur || '—'}</td>
                 <td><span
                     style="background:rgba(56,189,248,0.18);color:#38bdf8;padding:2px 6px;border-radius:4px;font-weight:700;font-size:11px">Éq.
                     ${r._team}</span></td>
                 ${weekTds}
-                <td style="text-align:right;font-weight:700;color:${delta > 0 ? '#34d399' : 'var(--txt)'}">${delta > 0 ?
-            '+' + Math.round(delta).toLocaleString('fr-FR') : '—'}</td>
+                <td style="text-align:right;font-weight:700;color:${ev.isOverflow ? '#f87171' : (delta > 0 ? '#34d399' : 'var(--txt)')}">${deltaCellHtml}</td>
                 <td style="text-align:right;color:#38bdf8;font-weight:700">${kmFact > 0 ?
             Math.round(kmFact).toLocaleString('fr-FR') : '—'}</td>
                 <td style="text-align:center">${racBadge}</td>
@@ -968,6 +1044,39 @@
           found = { v, chauffeur, vals: [] };
           odoList.push(found);
         }
+
+        // ── CONTRÔLE PLAFOND STRICT : max 5 000 km / 7 jours (~714 km/jour) ──
+        let prevW = null, prevV = null, nextW = null, nextV = null;
+        for (let i = 0; i < weeks.length; i++) {
+          const wStr = weeks[i];
+          const existingVal = parseFloat((found.vals || [])[i]);
+          if (isNaN(existingVal) || existingVal <= 1000 || wStr === dtStr) continue;
+          if (wStr < dtStr) { prevW = wStr; prevV = existingVal; }
+          else if (wStr > dtStr && nextW === null) { nextW = wStr; nextV = existingVal; }
+        }
+        if (prevV !== null) {
+          const stepDelta = km - prevV;
+          const stepDays = getOdoDaysBetween(prevW, dtStr);
+          const maxAllowed = getMaxAllowedKm(prevW, dtStr);
+          if (stepDelta > maxAllowed) {
+            const msg = `⛔ Saisie bloquée : +${Math.round(stepDelta).toLocaleString('fr-FR')} km en ${stepDays} jour(s) (${prevW} → ${dtStr}) dépasse le plafond maximum autorisé de ${maxAllowed.toLocaleString('fr-FR')} km (5 000 km / 7 jours).\n\nPrécédent relevé : ${Math.round(prevV).toLocaleString('fr-FR')} km\nValeur saisie : ${Math.round(km).toLocaleString('fr-FR')} km\n\nVeuillez vérifier le compteur.`;
+            alert(msg);
+            showToast(`⛔ Plafond dépassé (max ${maxAllowed.toLocaleString('fr-FR')} km sur ${stepDays}j)`, true);
+            return;
+          }
+        }
+        if (nextV !== null) {
+          const nextDelta = nextV - km;
+          const nextDays = getOdoDaysBetween(dtStr, nextW);
+          const nextMax = getMaxAllowedKm(dtStr, nextW);
+          if (nextDelta > nextMax) {
+            const msg = `⛔ Saisie bloquée : l'écart vers le relevé suivant (${dtStr} → ${nextW}, ${nextDays}j) serait de +${Math.round(nextDelta).toLocaleString('fr-FR')} km > plafond autorisé de ${nextMax.toLocaleString('fr-FR')} km (5 000 km / 7 jours).`;
+            alert(msg);
+            showToast(`⛔ Plafond dépassé (max ${nextMax.toLocaleString('fr-FR')} km sur ${nextDays}j)`, true);
+            return;
+          }
+        }
+
         while (found.vals.length < weeks.length) found.vals.push(null); found.vals[weekIdx] = km; if (chauffeur)
           found.chauffeur = chauffeur; payload.odo_weeks = weeks; payload.odo = odoList; const { error } = await
             sb.from('numiplan_teams').upsert({ team, payload, updated_at: new Date().toISOString() }, {
@@ -1019,11 +1128,12 @@
               lastVal = num;
             }
           });
-          const delta = (firstVal !== null && lastVal !== null && lastVal >= firstVal) ? (lastVal - firstVal) : 0;
+          const ev = evaluateOdoRow(r, activeWeeks);
+          const delta = (!ev.isOverflow && !ev.isRegression && ev.delta > 0) ? ev.delta : 0;
           const n = String(r.v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
           const noZ = n.replace(/^0+/, '');
           const kmFact = kmExplByPlate[n] !== undefined ? kmExplByPlate[n] : ((noZ && kmExplByPlateNoZero[noZ] !== undefined) ? kmExplByPlateNoZero[noZ] : 0);
-          row['KM Parcourus'] = delta > 0 ? Math.round(delta) : '';
+          row['KM Parcourus'] = ev.isOverflow ? `HORS PLAFOND (+${Math.round(ev.delta)})` : (delta > 0 ? Math.round(delta) : '');
           row['KM Facturé (Expl.)'] = kmFact > 0 ? Math.round(kmFact) : '';
           row['Roulage à Charge (%)'] = (delta > 0 && kmFact > 0) ? Number(((kmFact / delta) * 100).toFixed(1)) : '';
           return row;
