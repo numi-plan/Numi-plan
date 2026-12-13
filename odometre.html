@@ -437,6 +437,13 @@
           <span style="color:var(--txt3)">➔</span>
           <select id="flt-week-end" class="input-control" onchange="renderOdoTable()"></select>
         </div>
+
+        <div style="display:flex;align-items:center;gap:6px;padding-left:10px;border-left:1px solid var(--border)">
+          <label style="font-size:11px;font-weight:700;color:#38bdf8" title="Filtrer les dates des KM Facturés (KM Exploitation - Voyages & Segments)">KM Facturé :</label>
+          <input type="date" id="flt-km-start" class="input-control" style="padding:6px 8px;font-size:11px" onchange="renderOdoTable()">
+          <span style="color:var(--txt3)">➔</span>
+          <input type="date" id="flt-km-end" class="input-control" style="padding:6px 8px;font-size:11px" onchange="renderOdoTable()">
+        </div>
       </div>
 
       <div style="display:flex;gap:8px;align-items:center">
@@ -538,13 +545,13 @@
     const SUPABASE_KEY = 'sb_publishable_sMb9uHOr4gpyqmZGrkY-YQ_z90TgNAB';
     const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
-  let teamsData = {};
-  let allOdoList = [];
-  let allWeeks = [];
-  let filterOnlyAnomalies = false;
-  let allSegmentsKmList = [];
-  let segmentsDateRange = { min: '', max: '' };
-  let pannesByPlate = {};
+    let teamsData = {};
+    let allOdoList = [];
+    let allWeeks = [];
+    let filterOnlyAnomalies = false;
+    let allSegmentsKmList = [];
+    let segmentsDateRange = { min: '', max: '' };
+    let pannesByPlate = {};
 
     function showToast(msg, isError = false) {
       const t = document.getElementById('toast');
@@ -713,6 +720,11 @@
         sSel.value = allWeeks[Math.max(0, allWeeks.length - 8)];
         eSel.value = allWeeks[allWeeks.length - 1];
       }
+
+      const kmStartEl = document.getElementById('flt-km-start');
+      const kmEndEl = document.getElementById('flt-km-end');
+      if (kmStartEl) kmStartEl.value = segmentsDateRange.min || '';
+      if (kmEndEl) kmEndEl.value = segmentsDateRange.max || '';
     }
 
     function toggleAnomalyFilter() {
@@ -762,13 +774,14 @@
       document.getElementById('odo-meta').textContent = `Consolidé · ${activeWeeks.length} semaines affichées
         (${activeWeeks[0] || '—'} à ${activeWeeks[activeWeeks.length - 1] || '—'})`;
 
-        // Calcul des KM Facturés depuis la colonne "KM Exploitation" de Voyages & Segments (filtré sur la période)
-        const isLatestWeek = !wEnd || (allWeeks.length > 0 && wEnd === allWeeks[allWeeks.length - 1]);
+        // Calcul des KM Facturés depuis la colonne "KM Exploitation" de Voyages & Segments (filtré par dates KM Facturé)
+        const kmStart = (document.getElementById('flt-km-start') || {}).value || '';
+        const kmEnd = (document.getElementById('flt-km-end') || {}).value || '';
         const kmExplByPlate = {};
         const kmExplByPlateNoZero = {};
         allSegmentsKmList.forEach(seg => {
-          if (wStart && seg.date && seg.date < wStart) return;
-          if (wEnd && !isLatestWeek && seg.date && seg.date > wEnd) return;
+          if (kmStart && (!seg.date || seg.date < kmStart)) return;
+          if (kmEnd && (!seg.date || seg.date > kmEnd)) return;
           kmExplByPlate[seg.plate] = (kmExplByPlate[seg.plate] || 0) + seg.km;
           if (seg.plateNoZero) {
             kmExplByPlateNoZero[seg.plateNoZero] = (kmExplByPlateNoZero[seg.plateNoZero] || 0) + seg.km;
@@ -796,10 +809,11 @@
 
         let deltaVal = 0;
         if (validVals.length >= 2) {
-        const d = validVals[validVals.length - 1] - validVals[0];
-        if (d > 0 && d <= 50000) { totalKm +=d; deltaVal=d; } }
-          const kmFact = getKmFacture(r.v);
-          if (deltaVal > 0 && kmFact > 0) {
+          const d = validVals[validVals.length - 1] - validVals[0];
+          if (d > 0 && d <= 50000) { totalKm += d; deltaVal = d; }
+        }
+        const kmFact = getKmFacture(r.v);
+        if (deltaVal > 0 && kmFact > 0) {
           totalFact += kmFact;
           totalOdo += deltaVal;
         }
@@ -808,7 +822,9 @@
           const tabRac = totalOdo > 0 ? (totalFact / totalOdo) * 100 : 0;
           document.getElementById('kpi-total-km').textContent = Math.round(totalKm).toLocaleString('fr-FR') + ' km';
           document.getElementById('kpi-rac-global').textContent = tabRac > 0 ? tabRac.toFixed(1) + ' %' : '—';
-          const segRangeLabel = segmentsDateRange.min ? ` · Segments ${segmentsDateRange.min} → ${segmentsDateRange.max}` : '';
+          const dispMin = kmStart || segmentsDateRange.min || '';
+          const dispMax = kmEnd || segmentsDateRange.max || '';
+          const segRangeLabel = (dispMin || dispMax) ? ` · Du ${dispMin || '…'} au ${dispMax || '…'}` : '';
           document.getElementById('kpi-rac-sub').textContent = `KM Exploitation : ${Math.round(totalFact).toLocaleString('fr-FR')} km${segRangeLabel}`;
 
       // Header
@@ -858,9 +874,9 @@
           delta = lastVal - firstVal;
         }
 
-          const norm = String(r.v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
-          const kmFact = getKmFacture(r.v);
-          const racPct = (delta > 0 && kmFact > 0) ? (kmFact / delta) * 100 : 0;
+        const norm = String(r.v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+        const kmFact = getKmFacture(r.v);
+        const racPct = (delta > 0 && kmFact > 0) ? (kmFact / delta) * 100 : 0;
 
         let racBadge = '<span style="color:var(--txt3)">—</span>';
         if (racPct > 0) {
@@ -967,16 +983,49 @@
     function exportOdoExcel() {
       if (!allOdoList.length) {
         showToast(' ⚠️ Aucun relevé à exporter.', true); return;
-      } const wb = XLSX.utils.book_new(); const
-        exportData = allOdoList.map(r => {
+      }
+      const fltTeam = document.getElementById('flt-team').value;
+      const wStart = document.getElementById('flt-week-start').value;
+      const wEnd = document.getElementById('flt-week-end').value;
+      const kmStart = (document.getElementById('flt-km-start') || {}).value || '';
+      const kmEnd = (document.getElementById('flt-km-end') || {}).value || '';
+      const activeWeeks = allWeeks.filter(w => (!wStart || w >= wStart) && (!wEnd || w <= wEnd));
+
+      const kmExplByPlate = {}, kmExplByPlateNoZero = {};
+      allSegmentsKmList.forEach(seg => {
+        if (kmStart && (!seg.date || seg.date < kmStart)) return;
+        if (kmEnd && (!seg.date || seg.date > kmEnd)) return;
+        kmExplByPlate[seg.plate] = (kmExplByPlate[seg.plate] || 0) + seg.km;
+        if (seg.plateNoZero) kmExplByPlateNoZero[seg.plateNoZero] = (kmExplByPlateNoZero[seg.plateNoZero] || 0) + seg.km;
+      });
+
+      const wb = XLSX.utils.book_new();
+      const exportData = allOdoList
+        .filter(r => fltTeam === 'ALL' || r._team === fltTeam)
+        .map(r => {
           const row = {
             'Véhicule': r.v,
             'Chauffeur': r.chauffeur,
             'Équipe': r._team
           };
-          (allWeeks || []).forEach((w, i) => {
-            row[w] = r.vals && r.vals[i] != null ? r.vals[i] : '';
+          let firstVal = null, lastVal = null;
+          activeWeeks.forEach(w => {
+            const i = allWeeks.indexOf(w);
+            const v = (i >= 0 && r.vals && r.vals[i] != null) ? r.vals[i] : '';
+            row[w] = v;
+            const num = parseFloat(v);
+            if (!isNaN(num) && num > 1000) {
+              if (firstVal === null) firstVal = num;
+              lastVal = num;
+            }
           });
+          const delta = (firstVal !== null && lastVal !== null && lastVal >= firstVal) ? (lastVal - firstVal) : 0;
+          const n = String(r.v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
+          const noZ = n.replace(/^0+/, '');
+          const kmFact = kmExplByPlate[n] !== undefined ? kmExplByPlate[n] : ((noZ && kmExplByPlateNoZero[noZ] !== undefined) ? kmExplByPlateNoZero[noZ] : 0);
+          row['KM Parcourus'] = delta > 0 ? Math.round(delta) : '';
+          row['KM Facturé (Expl.)'] = kmFact > 0 ? Math.round(kmFact) : '';
+          row['Roulage à Charge (%)'] = (delta > 0 && kmFact > 0) ? Number(((kmFact / delta) * 100).toFixed(1)) : '';
           return row;
         });
 
