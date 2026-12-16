@@ -421,9 +421,45 @@
     padding: 1px 7px;
     font-size: 10px;
     font-weight: 900;
-    margin-left: 6px;
-    display: inline-block;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
   }
+  .driver-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+  }
+  .badge-med-cnt {
+    background: rgba(220, 38, 38, 0.28);
+    color: #f87171;
+    border: 1px solid rgba(239, 68, 68, 0.7);
+    border-radius: 12px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 900;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+  }
+  .badge-med-cnt:hover { background: rgba(220, 38, 38, 0.45); color: #fff; }
+  .badge-avert-cnt {
+    background: rgba(245, 158, 11, 0.24);
+    color: #fbbf24;
+    border: 1px solid rgba(245, 158, 11, 0.7);
+    border-radius: 12px;
+    padding: 1px 7px;
+    font-size: 10px;
+    font-weight: 900;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+  }
+  .badge-avert-cnt:hover { background: rgba(245, 158, 11, 0.4); color: #fff; }
   .badge-mise {
     background: rgba(239, 68, 68, 0.2);
     color: #ef4444;
@@ -683,6 +719,7 @@
     </div>
     <div class="head-right">
       <button class="btn-action primary" onclick="openAddNcModal()"><i class="fa-solid fa-plus"></i> Déclarer une NC</button>
+      <button class="btn-action secondary" onclick="openDriverSummaryModal()" style="border-color:rgba(245,158,11,0.5);color:#fbbf24"><i class="fa-solid fa-chart-bar"></i> Synthèse Chauffeurs (MED / Avert.)</button>
       <button class="btn-action secondary" onclick="exportNcExcel()"><i class="fa-solid fa-file-excel" style="color:#10b981"></i> Exporter (.xlsx)</button>
       <button class="btn-action secondary" onclick="loadNcData()"><i class="fa-solid fa-arrows-rotate"></i> Actualiser</button>
     </div>
@@ -922,6 +959,48 @@
   </div>
 </div>
 
+<!-- MODAL SYNTHÈSE PAR CHAUFFEUR (MED & AVERTISSEMENTS) -->
+<div class="modal-overlay" id="modal-driver-summary">
+  <div class="modal" style="max-width:960px">
+    <div class="modal-head">
+      <h3><i class="fa-solid fa-chart-bar" style="color:#fbbf24"></i> Synthèse des Sanctions par Chauffeur (Mises en Demeure &amp; Avertissements)</h3>
+      <button class="modal-close" onclick="closeDriverSummaryModal()"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div style="padding:16px 24px; border-bottom:1px solid var(--border); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; background:#090f1d">
+      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+        <input type="text" id="drv-sum-search" class="input-control" style="min-width:240px" placeholder="🔍 Rechercher un chauffeur ou équipe..." oninput="renderDriverSummaryTable()">
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; font-weight:700; color:var(--txt2); cursor:pointer">
+          <input type="checkbox" id="drv-sum-only-sanctions" checked onchange="renderDriverSummaryTable()">
+          Chauffeurs avec MED ou Avertissement uniquement
+        </label>
+      </div>
+      <div style="display:flex; align-items:center; gap:10px">
+        <span id="drv-sum-count" style="font-size:12px; color:var(--txt-muted); font-weight:700">0 chauffeurs</span>
+        <button class="btn-action secondary" style="padding:6px 12px; font-size:12px" onclick="exportDriverSummaryExcel()"><i class="fa-solid fa-file-excel" style="color:#10b981"></i> Exporter Synthèse (.xlsx)</button>
+      </div>
+    </div>
+    <div style="max-height:62vh; overflow-y:auto">
+      <table>
+        <thead>
+          <tr>
+            <th>Chauffeur Sharik</th>
+            <th style="width:75px">Équipe</th>
+            <th style="width:95px;text-align:center">Total NC</th>
+            <th style="width:140px;text-align:center">Mises en Demeure</th>
+            <th style="width:130px;text-align:center">Avertissements</th>
+            <th style="width:120px;text-align:center">Total Sanctions</th>
+            <th style="width:110px;text-align:center">Dossier</th>
+          </tr>
+        </thead>
+        <tbody id="drv-sum-body"></tbody>
+      </table>
+    </div>
+    <div class="modal-foot">
+      <button class="btn-action secondary" onclick="closeDriverSummaryModal()">Fermer</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast"></div>
 
 <script>
@@ -970,6 +1049,136 @@ function isSanctionOui(val) {
   const s = String(val || '').trim().toUpperCase();
   if (!s || s === 'NON' || s === 'NO' || s === '-' || s === '—' || s === 'FALSE' || s === '0') return false;
   return true;
+}
+
+// Clé normalisée indépendante de l'ordre Nom/Prénom (ex: "NOUAR TALBI" == "TALBI NOUAR")
+function normDriverKey(name) {
+  const s = String(name || '')
+    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^A-Z0-9\s]/gi, ' ')
+    .trim().toUpperCase();
+  if (!s) return '';
+  return s.split(/\s+/).filter(Boolean).sort().join(' ');
+}
+
+function buildDriverStats() {
+  const stats = {};
+  allNcList.forEach(r => {
+    const key = normDriverKey(r.sharik);
+    if (!key) return;
+    if (!stats[key]) {
+      stats[key] = {
+        key,
+        label: String(r.sharik || '').trim().toUpperCase(),
+        team: r._team || r.team || '',
+        nc: 0,
+        med: 0,
+        avert: 0
+      };
+    }
+    stats[key].nc++;
+    if (isSanctionOui(r.mise)) stats[key].med++;
+    if (isSanctionOui(r.avertissement)) stats[key].avert++;
+    if (!stats[key].team && (r._team || r.team)) stats[key].team = r._team || r.team;
+  });
+  return stats;
+}
+
+function filterDriverSanctions(driverName, mode) {
+  filterRecidivesOnly = false;
+  filterMisesOnly = (mode === 'med');
+  filterAvertsOnly = (mode === 'avert');
+  document.getElementById('flt-type').value = '';
+  document.getElementById('flt-team').value = '';
+  document.getElementById('flt-search').value = driverName;
+  _syncChipButtons();
+  renderNcTable();
+  const lbl = mode === 'med' ? 'Mises en demeure' : (mode === 'avert' ? 'Avertissements' : 'Dossier complet');
+  showToast(`🔎 ${driverName} — ${lbl}`);
+}
+
+function openDriverSummaryModal() {
+  const sEl = document.getElementById('drv-sum-search');
+  if (sEl) sEl.value = '';
+  renderDriverSummaryTable();
+  document.getElementById('modal-driver-summary').classList.add('active');
+}
+
+function closeDriverSummaryModal() {
+  document.getElementById('modal-driver-summary').classList.remove('active');
+}
+
+function renderDriverSummaryTable() {
+  const q = (document.getElementById('drv-sum-search')?.value || '').trim().toLowerCase();
+  const onlySanctions = document.getElementById('drv-sum-only-sanctions')?.checked !== false;
+  const statsMap = buildDriverStats();
+
+  let list = Object.values(statsMap);
+  if (onlySanctions) {
+    list = list.filter(d => d.med > 0 || d.avert > 0);
+  }
+  if (q) {
+    list = list.filter(d => d.label.toLowerCase().includes(q) || d.key.toLowerCase().includes(q) || (d.team || '').toLowerCase().includes(q));
+  }
+
+  // Tri : Mises en demeure desc, puis Avertissements desc, puis Total NC desc
+  list.sort((a, b) => (b.med - a.med) || (b.avert - a.avert) || (b.nc - a.nc) || a.label.localeCompare(b.label));
+
+  const cntEl = document.getElementById('drv-sum-count');
+  if (cntEl) cntEl.textContent = `${list.length} chauffeur${list.length > 1 ? 's' : ''}`;
+
+  const tbody = document.getElementById('drv-sum-body');
+  if (!tbody) return;
+  if (!list.length) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:32px;color:var(--txt-muted)">Aucun chauffeur ne correspond aux critères.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = list.map(d => {
+    const safeName = d.label.replace(/'/g, "\\'");
+    const totSanctions = d.med + d.avert;
+    const medCell = d.med > 0
+      ? `<span class="badge-med-cnt" style="font-size:12px;padding:3px 10px" onclick="closeDriverSummaryModal();filterDriverSanctions('${safeName}','med')">⚖️ ${d.med}</span>`
+      : `<span style="color:var(--txt3)">0</span>`;
+    const avertCell = d.avert > 0
+      ? `<span class="badge-avert-cnt" style="font-size:12px;padding:3px 10px" onclick="closeDriverSummaryModal();filterDriverSanctions('${safeName}','avert')">📋 ${d.avert}</span>`
+      : `<span style="color:var(--txt3)">0</span>`;
+    return `
+      <tr>
+        <td class="driver-cell">${d.label}</td>
+        <td><span class="badge badge-team">${d.team || '—'}</span></td>
+        <td style="text-align:center;font-family:'JetBrains Mono',monospace;font-weight:700">${d.nc}</td>
+        <td style="text-align:center">${medCell}</td>
+        <td style="text-align:center">${avertCell}</td>
+        <td style="text-align:center;font-family:'JetBrains Mono',monospace;font-weight:800;color:${totSanctions >= 2 ? '#f87171' : '#e2e8f0'}">${totSanctions}</td>
+        <td style="text-align:center">
+          <button class="chip-btn" style="padding:4px 10px;font-size:11px" onclick="closeDriverSummaryModal();filterDriverSanctions('${safeName}','all')"><i class="fa-solid fa-eye"></i> Voir</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+function exportDriverSummaryExcel() {
+  const statsMap = buildDriverStats();
+  const list = Object.values(statsMap).sort((a, b) => (b.med - a.med) || (b.avert - a.avert) || (b.nc - a.nc));
+  if (!list.length) {
+    showToast('⚠️ Aucune donnée à exporter', true);
+    return;
+  }
+  const wb = XLSX.utils.book_new();
+  const rows = list.map(d => ({
+    'Chauffeur Sharik': d.label,
+    'Équipe': d.team || '',
+    'Total NC': d.nc,
+    'Nb Mises en Demeure': d.med,
+    'Nb Avertissements': d.avert,
+    'Total Sanctions (MED + Avert.)': d.med + d.avert
+  }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  XLSX.utils.book_append_sheet(wb, ws, 'Synthese_Chauffeurs');
+  XLSX.writeFile(wb, `Numiplan_Synthese_Sanctions_Chauffeurs_${new Date().toISOString().split('T')[0]}.xlsx`);
+  showToast('✅ Synthèse Chauffeurs téléchargée (.xlsx)');
 }
 
 function setModalSanction(field, val) {
@@ -1109,7 +1318,7 @@ function populateDatalistsFromNc() {
 function updateKpis() {
   const total = allNcList.length;
   let chgt = 0, fausse = 0, refus = 0, mises = 0, averts = 0;
-  const driverCounts = {};
+  const driverStats = buildDriverStats();
 
   allNcList.forEach(r => {
     const m = normalizeMotif(r).toLowerCase();
@@ -1118,11 +1327,9 @@ function updateKpis() {
     if (m.includes('refus') || r.refus) refus++;
     if (isSanctionOui(r.mise)) mises++;
     if (isSanctionOui(r.avertissement)) averts++;
-    const ch = (r.sharik || '').trim().toUpperCase();
-    if (ch) driverCounts[ch] = (driverCounts[ch] || 0) + 1;
   });
 
-  const recidivistes = Object.values(driverCounts).filter(c => c >= 2).length;
+  const recidivistes = Object.values(driverStats).filter(d => d.nc >= 2).length;
 
   document.getElementById('kpi-total-nc').textContent = total;
   document.getElementById('kpi-chgt-nc').textContent = chgt;
@@ -1136,23 +1343,20 @@ function updateKpis() {
 
 function renderNcTable() {
   const q = (document.getElementById('flt-search').value || '').trim().toLowerCase();
+  const qNormKey = normDriverKey(q);
   const typeF = document.getElementById('flt-type').value;
   const teamF = document.getElementById('flt-team').value;
   const dateFrom = document.getElementById('flt-date-from').value;
   const dateTo = document.getElementById('flt-date-to').value;
 
-  const driverCounts = {};
-  allNcList.forEach(r => {
-    const ch = (r.sharik || '').trim().toUpperCase();
-    if (ch) driverCounts[ch] = (driverCounts[ch] || 0) + 1;
-  });
+  const driverStats = buildDriverStats();
 
   const filtered = allNcList.filter(r => {
-    const ch = (r.sharik || '').trim().toUpperCase();
-    const count = driverCounts[ch] || 0;
+    const drvKey = normDriverKey(r.sharik);
+    const st = driverStats[drvKey] || { nc: 0, med: 0, avert: 0 };
     const motif = normalizeMotif(r);
 
-    if (filterRecidivesOnly && count < 2) return false;
+    if (filterRecidivesOnly && st.nc < 2) return false;
     if (filterMisesOnly && !isSanctionOui(r.mise)) return false;
     if (filterAvertsOnly && !isSanctionOui(r.avertissement)) return false;
     if (teamF && r._team !== teamF) return false;
@@ -1170,7 +1374,8 @@ function renderNcTable() {
 
     if (q) {
       const text = `${r.n||''} ${r.sharik||''} ${r.v||''} ${motif} ${r.chgt||''} ${r.autorise||''} ${r.fausse||''} ${r.refus||''} ${r.autre||''} ${r.detail||''} ${r.cet||''} ${r.mise||''} ${r.avertissement||''} ${r.ref_sanction||''}`.toLowerCase();
-      if (!text.includes(q)) return false;
+      const matchNormDriver = qNormKey && drvKey && drvKey === qNormKey;
+      if (!text.includes(q) && !matchNormDriver) return false;
     }
     return true;
   });
@@ -1191,9 +1396,21 @@ function renderNcTable() {
   }
 
   tbody.innerHTML = filtered.map(r => {
-    const ch = (r.sharik || '').trim().toUpperCase();
-    const count = driverCounts[ch] || 1;
-    const recidiveTag = count >= 2 ? `<span class="badge-recidive" title="${count} infractions au dossier">⚠️ ${count} NC</span>` : '';
+    const drvKey = normDriverKey(r.sharik);
+    const st = driverStats[drvKey] || { nc: 1, med: 0, avert: 0 };
+    const safeDriver = String(r.sharik || '').trim().replace(/'/g, "\\'");
+
+    const badgesArr = [];
+    if (st.nc >= 2) {
+      badgesArr.push(`<span class="badge-recidive" title="${st.nc} non-conformités au dossier — cliquer pour filtrer" onclick="filterDriverSanctions('${safeDriver}','all')">⚠️ ${st.nc} NC</span>`);
+    }
+    if (st.med > 0) {
+      badgesArr.push(`<span class="badge-med-cnt" title="${st.med} mise${st.med > 1 ? 's' : ''} en demeure reçue${st.med > 1 ? 's' : ''} — cliquer pour voir" onclick="filterDriverSanctions('${safeDriver}','med')">⚖️ ${st.med} MED</span>`);
+    }
+    if (st.avert > 0) {
+      badgesArr.push(`<span class="badge-avert-cnt" title="${st.avert} avertissement${st.avert > 1 ? 's' : ''} reçu${st.avert > 1 ? 's' : ''} — cliquer pour voir" onclick="filterDriverSanctions('${safeDriver}','avert')">📋 ${st.avert} AVERT</span>`);
+    }
+    const driverBadgesHtml = badgesArr.length ? `<div class="driver-badges">${badgesArr.join('')}</div>` : '';
 
     const motif = normalizeMotif(r);
     let typeBadge = '';
@@ -1250,7 +1467,7 @@ function renderNcTable() {
         <td style="font-family:'JetBrains Mono',monospace;color:var(--txt3);font-size:11px">${r.n || '—'}</td>
         <td class="date-cell">${r.date || '—'}</td>
         <td><span class="badge badge-team">${r._team || '—'}</span></td>
-        <td class="driver-cell">${r.sharik || '—'}${recidiveTag}</td>
+        <td class="driver-cell">${r.sharik || '—'}${driverBadgesHtml}</td>
         <td class="immat-cell">${r.v || '—'}</td>
         <td>${typeBadge}</td>
         <td style="font-size:12px;color:#cbd5e1;max-width:300px">${detail}</td>
