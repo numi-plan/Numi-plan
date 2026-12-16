@@ -1818,7 +1818,7 @@ async function importSegmentsErpExcel(input) {
       return;
     }
 
-    const normKey = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const normKey = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const firstRow = rawRows[0];
     const keyMap = {};
     Object.keys(firstRow).forEach(k => {
@@ -1870,8 +1870,8 @@ async function importSegmentsErpExcel(input) {
         ville_dep: String(getCol(r, ['VILLE DEP', 'VILLE DEPART'])).trim(),
         lieuArriv: String(getCol(r, ['LIEU ARRIV', 'LIEU ARRIVEE', 'DEPOT ARRIVEE', 'DESTINATION'])).trim(),
         lieu_arriv: String(getCol(r, ['LIEU ARRIV', 'LIEU ARRIVEE', 'DEPOT ARRIVEE', 'DESTINATION'])).trim(),
-        villeArr: String(getCol(r, ['VILLE ARR', 'VILLE ARRIVEE'])).trim(),
-        ville_arr: String(getCol(r, ['VILLE ARR', 'VILLE ARRIVEE'])).trim(),
+        villeArr: String(getCol(r, ['VILLE ARRIV', 'VILLE ARRIV.', 'VILLE ARRIVEE', 'VILLE ARR', 'VILLE DESTINATION'])).trim(),
+        ville_arr: String(getCol(r, ['VILLE ARRIV', 'VILLE ARRIV.', 'VILLE ARRIVEE', 'VILLE ARR', 'VILLE DESTINATION'])).trim(),
         groupage: String(getCol(r, ['GROUPAGE', 'N° GROUPAGE', 'CODE GROUPAGE'])).trim(),
         jumlage: String(getCol(r, ['JUMLAGE', 'JUMELAGE', 'JUMELE'])).trim().toUpperCase(),
         etatCmd: String(getCol(r, ['ETAT CMD', 'ETAT COMMANDE', 'STATUT CMD'])).trim(),
