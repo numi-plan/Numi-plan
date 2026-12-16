@@ -396,6 +396,11 @@
     color: #facc15;
     border: 1px solid rgba(234, 179, 8, 0.35);
   }
+  .badge-rac {
+    background: rgba(56, 189, 248, 0.15);
+    color: #38bdf8;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+  }
   .badge-autre {
     background: rgba(148, 163, 184, 0.15);
     color: #cbd5e1;
@@ -426,85 +431,70 @@
     font-weight: 800;
   }
 
-    .badge-rac {
-      background: rgba(56, 189, 248, 0.15);
-      color: #38bdf8;
-      border: 1px solid rgba(56, 189, 248, 0.35);
-    }
-
-    /* BOUTONS INTUITIFS OUI / NON (MISE EN DEMEURE & AVERTISSEMENT) */
-    .yn-group {
-      display: inline-flex;
-      align-items: center;
-      background: #090f1d;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 2px;
-      gap: 2px;
-    }
-
-    .yn-group.saving {
-      opacity: 0.55;
-      pointer-events: none;
-    }
-
-    .yn-btn {
-      border: none;
-      background: transparent;
-      color: var(--txt-dim);
-      font-size: 11px;
-      font-weight: 800;
-      padding: 4px 10px;
-      border-radius: 6px;
-      cursor: pointer;
-      transition: all 0.15s ease;
-      letter-spacing: 0.3px;
-      font-family: 'Inter', sans-serif;
-    }
-
-    .yn-btn:hover {
-      color: #fff;
-      background: rgba(255, 255, 255, 0.07);
-    }
-
-    .yn-btn.active-oui-med {
-      background: rgba(239, 68, 68, 0.25);
-      color: #f87171;
-      box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.65);
-    }
-
-    .yn-btn.active-oui-avert {
-      background: rgba(245, 158, 11, 0.25);
-      color: #fbbf24;
-      box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.65);
-    }
-
-    .yn-btn.active-non {
-      background: rgba(100, 116, 139, 0.22);
-      color: #cbd5e1;
-      box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.35);
-    }
-
-    .yn-modal {
-      display: flex;
-      width: 100%;
-      padding: 3px;
-    }
-
-    .yn-modal .yn-btn {
-      flex: 1;
-      padding: 8px 12px;
-      font-size: 12px;
-    }
-
-    .sanction-ref {
-      display: block;
-      margin-top: 3px;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 9.5px;
-      color: var(--txt-dim);
-      white-space: nowrap;
-    }
+  /* BOUTONS INTUITIFS OUI / NON (MISE EN DEMEURE & AVERTISSEMENT) */
+  .yn-group {
+    display: inline-flex;
+    align-items: center;
+    background: #090f1d;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .yn-group.saving {
+    opacity: 0.55;
+    pointer-events: none;
+  }
+  .yn-btn {
+    border: none;
+    background: transparent;
+    color: var(--txt-dim);
+    font-size: 11px;
+    font-weight: 800;
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+    letter-spacing: 0.3px;
+    font-family: 'Inter', sans-serif;
+  }
+  .yn-btn:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.07);
+  }
+  .yn-btn.active-oui-med {
+    background: rgba(239, 68, 68, 0.25);
+    color: #f87171;
+    box-shadow: inset 0 0 0 1px rgba(239, 68, 68, 0.65);
+  }
+  .yn-btn.active-oui-avert {
+    background: rgba(245, 158, 11, 0.25);
+    color: #fbbf24;
+    box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.65);
+  }
+  .yn-btn.active-non {
+    background: rgba(100, 116, 139, 0.22);
+    color: #cbd5e1;
+    box-shadow: inset 0 0 0 1px rgba(148, 163, 184, 0.35);
+  }
+  .yn-modal {
+    display: flex;
+    width: 100%;
+    padding: 3px;
+  }
+  .yn-modal .yn-btn {
+    flex: 1;
+    padding: 8px 12px;
+    font-size: 12px;
+  }
+  .sanction-ref {
+    display: block;
+    margin-top: 3px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    color: var(--txt-dim);
+    white-space: nowrap;
+  }
 
   .immat-cell {
     font-family: 'JetBrains Mono', monospace;
@@ -911,16 +901,14 @@
         </div>
       </div>
 
-    <div class="form-group">
-      <label>Avertissement</label>
-      <input type="hidden" id="modal-nc-avertissement" value="NON">
-      <div class="yn-group yn-modal" id="modal-avert-yn">
-        <button type="button" class="yn-btn" data-val="OUI" onclick="setModalSanction('avertissement','OUI')"><i
-            class="fa-solid fa-file-circle-exclamation"></i> OUI</button>
-        <button type="button" class="yn-btn active-non" data-val="NON"
-          onclick="setModalSanction('avertissement','NON')">NON</button>
+      <div class="form-group">
+        <label>Avertissement</label>
+        <input type="hidden" id="modal-nc-avertissement" value="NON">
+        <div class="yn-group yn-modal" id="modal-avert-yn">
+          <button type="button" class="yn-btn" data-val="OUI" onclick="setModalSanction('avertissement','OUI')"><i class="fa-solid fa-file-circle-exclamation"></i> OUI</button>
+          <button type="button" class="yn-btn active-non" data-val="NON" onclick="setModalSanction('avertissement','NON')">NON</button>
+        </div>
       </div>
-    </div>
 
       <div class="form-group full">
         <label>Commission disciplinaire</label>
@@ -931,14 +919,8 @@
       <button class="btn-action secondary" onclick="closeNcModal()">Annuler</button>
       <button class="btn-action primary" onclick="saveNcRecord()"><i class="fa-solid fa-floppy-disk"></i> Enregistrer &amp; Notifier</button>
     </div>
-    <div class="modal-foot">
-      <button class="btn-action secondary" onclick="closeNcModal()">Annuler</button>
-      <button class="btn-action primary" onclick="saveNcRecord()"><i class="fa-solid fa-floppy-disk"></i> Enregistrer
-        & Notifier</button>
-    </div>
   </div>
 </div>
-  </div>
 
 <div id="toast"></div>
 
@@ -947,7 +929,6 @@ const SUPABASE_URL = "https://mfljrozyxyfkymzlnsmt.supabase.co";
 const SUPABASE_KEY = "sb_publishable_sMb9uHOr4gpyqmZGrkY-YQ_z90TgNAB";
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
-// Distances officielles pour validation règle 400 km
 const CITY_DISTANCES = {
   "BEJAIA_TLEMCEN": 734, "TLEMCEN_BEJAIA": 734,
   "BOUIRA_ORAN": 508, "ORAN_BOUIRA": 508,
@@ -975,12 +956,9 @@ function getCityDistance(cityA, cityB) {
   const a = clean(cityA);
   const b = clean(cityB);
   if (a === b) return 0;
-  const k1 = a + '_' + b;
-  const k2 = b + '_' + a;
-  return CITY_DISTANCES[k1] || CITY_DISTANCES[k2] || 0;
+  return CITY_DISTANCES[a + '_' + b] || CITY_DISTANCES[b + '_' + a] || 0;
 }
 
-// Variables d'état
 let allNcList = [];
 let allDispo = [];
 let filterRecidivesOnly = false;
@@ -988,36 +966,36 @@ let filterMisesOnly = false;
 let filterAvertsOnly = false;
 let userTeamLock = '';
 
-    function isSanctionOui(val) {
-      const s = String(val || '').trim().toUpperCase();
-      if (!s || s === 'NON' || s === 'NO' || s === '-' || s === '—' || s === 'FALSE' || s === '0') return false;
-      return true;
-    }
+function isSanctionOui(val) {
+  const s = String(val || '').trim().toUpperCase();
+  if (!s || s === 'NON' || s === 'NO' || s === '-' || s === '—' || s === 'FALSE' || s === '0') return false;
+  return true;
+}
 
-    function setModalSanction(field, val) {
-      const isOui = val === 'OUI';
-      if (field === 'mise') {
-        document.getElementById('modal-nc-mise').value = isOui ? 'OUI' : 'NON';
-        const grp = document.getElementById('modal-mise-yn');
-        if (grp) {
-          grp.querySelectorAll('.yn-btn').forEach(btn => {
-            btn.classList.remove('active-oui-med', 'active-non');
-            if (btn.dataset.val === 'OUI' && isOui) btn.classList.add('active-oui-med');
-            if (btn.dataset.val === 'NON' && !isOui) btn.classList.add('active-non');
-          });
-        }
-      } else {
-        document.getElementById('modal-nc-avertissement').value = isOui ? 'OUI' : 'NON';
-        const grp = document.getElementById('modal-avert-yn');
-        if (grp) {
-          grp.querySelectorAll('.yn-btn').forEach(btn => {
-            btn.classList.remove('active-oui-avert', 'active-non');
-            if (btn.dataset.val === 'OUI' && isOui) btn.classList.add('active-oui-avert');
-            if (btn.dataset.val === 'NON' && !isOui) btn.classList.add('active-non');
-          });
-        }
-      }
+function setModalSanction(field, val) {
+  const isOui = val === 'OUI';
+  if (field === 'mise') {
+    document.getElementById('modal-nc-mise').value = isOui ? 'OUI' : 'NON';
+    const grp = document.getElementById('modal-mise-yn');
+    if (grp) {
+      grp.querySelectorAll('.yn-btn').forEach(btn => {
+        btn.classList.remove('active-oui-med', 'active-non');
+        if (btn.dataset.val === 'OUI' && isOui) btn.classList.add('active-oui-med');
+        if (btn.dataset.val === 'NON' && !isOui) btn.classList.add('active-non');
+      });
     }
+  } else {
+    document.getElementById('modal-nc-avertissement').value = isOui ? 'OUI' : 'NON';
+    const grp = document.getElementById('modal-avert-yn');
+    if (grp) {
+      grp.querySelectorAll('.yn-btn').forEach(btn => {
+        btn.classList.remove('active-oui-avert', 'active-non');
+        if (btn.dataset.val === 'OUI' && isOui) btn.classList.add('active-oui-avert');
+        if (btn.dataset.val === 'NON' && !isOui) btn.classList.add('active-non');
+      });
+    }
+  }
+}
 
 function showToast(msg, isErr = false) {
   const t = document.getElementById('toast');
@@ -1028,7 +1006,6 @@ function showToast(msg, isErr = false) {
   setTimeout(() => { t.style.display = 'none'; }, 3500);
 }
 
-// Détection et normalisation du motif de NC
 function normalizeMotif(r) {
   if (r.motif) return r.motif;
   if (r.type && r.type.length > 5) return r.type;
@@ -1064,7 +1041,6 @@ async function loadNcData() {
   try {
     showToast('⏳ Chargement rapide des Non-Conformités...');
 
-    // Requête ciblée ultra-légère
     const teamsRes = await safeQuery(
       sb.from('numiplan_teams')
         .select('team, nc:payload->nc')
@@ -1087,7 +1063,6 @@ async function loadNcData() {
       }
     });
 
-    // Trier du plus récent au plus ancien
     compiled.sort((a, b) => {
       const da = a.date || '';
       const db = b.date || '';
@@ -1101,14 +1076,12 @@ async function loadNcData() {
     populateDatalistsFromNc();
     showToast(`✅ ${allNcList.length} Non-Conformités chargées`);
 
-    // Chargement asynchrone secondaire (sans bloquer l'affichage)
     safeQuery(sb.from('np_dispo').select('v, chauffeur, team').limit(1500)).then(res => {
       if (res.data && res.data.length > 0) {
         allDispo = res.data;
         populateDatalists();
       }
     });
-
   } catch (err) {
     console.error('Erreur chargement NC:', err);
     showToast('Erreur: ' + err.message, true);
@@ -1119,15 +1092,12 @@ async function loadNcData() {
 function populateDatalistsFromNc() {
   const drivers = new Set();
   const trucks = new Set();
-
   allNcList.forEach(d => {
     if (d.sharik) drivers.add(d.sharik.trim().toUpperCase());
     if (d.v) trucks.add(d.v.trim().toUpperCase());
   });
-
   const dlChauffeurs = document.getElementById('dl-chauffeurs');
   const dlVehicules = document.getElementById('dl-vehicules');
-
   if (dlChauffeurs && dlChauffeurs.children.length === 0) {
     dlChauffeurs.innerHTML = Array.from(drivers).sort().map(d => `<option value="${d}">`).join('');
   }
@@ -1136,37 +1106,33 @@ function populateDatalistsFromNc() {
   }
 }
 
-      function updateKpis() {
-        const total = allNcList.length;
-        let chgt = 0, fausse = 0, refus = 0, mises = 0, averts = 0;
-        const driverCounts = {};
+function updateKpis() {
+  const total = allNcList.length;
+  let chgt = 0, fausse = 0, refus = 0, mises = 0, averts = 0;
+  const driverCounts = {};
 
-        allNcList.forEach(r => {
-          const m = normalizeMotif(r).toLowerCase();
-          if (m.includes('chargé à son compte') || m.includes('chgt') || r.chgt || r.autorise) chgt++;
-          if (m.includes('fausse') || r.fausse) fausse++;
-          if (m.includes('refus') || r.refus) refus++;
-          if (isSanctionOui(r.mise)) mises++;
-          if (isSanctionOui(r.avertissement)) averts++;
-          const ch = (r.sharik || '').trim().toUpperCase();
-          if (ch) driverCounts[ch] = (driverCounts[ch] || 0) + 1;
-        });
-
-        document.getElementById('kpi-total-nc').textContent = total;
-        document.getElementById('kpi-chgt-nc').textContent = chgt;
-        document.getElementById('kpi-fausse-nc').textContent = fausse;
-        document.getElementById('kpi-refus-nc').textContent = refus;
-        document.getElementById('kpi-recidivistes-nc').textContent = recidivistes;
-        document.getElementById('kpi-mises-nc').textContent = mises;
-      }
+  allNcList.forEach(r => {
+    const m = normalizeMotif(r).toLowerCase();
+    if (m.includes('chargé à son compte') || m.includes('chgt') || r.chgt || r.autorise) chgt++;
+    if (m.includes('fausse') || r.fausse) fausse++;
+    if (m.includes('refus') || r.refus) refus++;
+    if (isSanctionOui(r.mise)) mises++;
+    if (isSanctionOui(r.avertissement)) averts++;
+    const ch = (r.sharik || '').trim().toUpperCase();
+    if (ch) driverCounts[ch] = (driverCounts[ch] || 0) + 1;
+  });
 
   const recidivistes = Object.values(driverCounts).filter(c => c >= 2).length;
 
-    const driverCounts = {};
-    allNcList.forEach(r => {
-      const ch = (r.sharik || '').trim().toUpperCase();
-      if (ch) driverCounts[ch] = (driverCounts[ch] || 0) + 1;
-    });
+  document.getElementById('kpi-total-nc').textContent = total;
+  document.getElementById('kpi-chgt-nc').textContent = chgt;
+  document.getElementById('kpi-fausse-nc').textContent = fausse;
+  document.getElementById('kpi-refus-nc').textContent = refus;
+  document.getElementById('kpi-recidivistes-nc').textContent = recidivistes;
+  document.getElementById('kpi-mises-nc').textContent = mises;
+  const elAv = document.getElementById('kpi-averts-nc');
+  if (elAv) elAv.textContent = averts;
+}
 
 function renderNcTable() {
   const q = (document.getElementById('flt-search').value || '').trim().toLowerCase();
@@ -1186,13 +1152,12 @@ function renderNcTable() {
     const count = driverCounts[ch] || 0;
     const motif = normalizeMotif(r);
 
-      // Recherche plein texte
-      if (q) {
-        const text = `${r.n || ''} ${r.sharik || ''} ${r.v || ''} ${motif} ${r.chgt || ''} ${r.autorise || ''} ${r.fausse || ''} ${r.refus || ''} ${r.autre || ''} ${r.detail || ''} ${r.cet || ''} ${r.mise || ''}`.toLowerCase();
-        if (!text.includes(q)) return false;
-      }
-      return true;
-    });
+    if (filterRecidivesOnly && count < 2) return false;
+    if (filterMisesOnly && !isSanctionOui(r.mise)) return false;
+    if (filterAvertsOnly && !isSanctionOui(r.avertissement)) return false;
+    if (teamF && r._team !== teamF) return false;
+    if (dateFrom && (r.date || '') < dateFrom) return false;
+    if (dateTo && (r.date || '') > dateTo) return false;
 
     if (typeF) {
       if (motif !== typeF && !motif.toLowerCase().includes(typeF.toLowerCase())) {
@@ -1204,7 +1169,7 @@ function renderNcTable() {
     }
 
     if (q) {
-      const text = `${r.n || ''} ${r.sharik || ''} ${r.v || ''} ${motif} ${r.chgt || ''} ${r.autorise || ''} ${r.fausse || ''} ${r.refus || ''} ${r.autre || ''} ${r.detail || ''} ${r.cet || ''} ${r.mise || ''} ${r.avertissement || ''} ${r.ref_sanction || ''}`.toLowerCase();
+      const text = `${r.n||''} ${r.sharik||''} ${r.v||''} ${motif} ${r.chgt||''} ${r.autorise||''} ${r.fausse||''} ${r.refus||''} ${r.autre||''} ${r.detail||''} ${r.cet||''} ${r.mise||''} ${r.avertissement||''} ${r.ref_sanction||''}`.toLowerCase();
       if (!text.includes(q)) return false;
     }
     return true;
@@ -1267,13 +1232,13 @@ function renderNcTable() {
     const refTagMed = (miseOui && r.ref_sanction) ? `<span class="sanction-ref" title="${r.obs_sanction || 'Mise en demeure'}">${r.ref_sanction}</span>` : '';
     const refTagAvert = (avertOui && r.ref_sanction) ? `<span class="sanction-ref" title="${r.obs_sanction || 'Avertissement'}">${r.ref_sanction}</span>` : '';
 
-      const miseControls = `
+    const miseControls = `
       <div class="yn-group" id="yn-mise-${realIndex}" title="${miseOui ? (r.ref_sanction ? 'MED ' + r.ref_sanction : 'Mise en demeure : OUI') : 'Mise en demeure : NON'}">
         <button type="button" class="yn-btn ${miseOui ? 'active-oui-med' : ''}" onclick="setNcSanctionInline(${realIndex}, 'mise', 'OUI')">OUI</button>
         <button type="button" class="yn-btn ${!miseOui ? 'active-non' : ''}" onclick="setNcSanctionInline(${realIndex}, 'mise', 'NON')">NON</button>
       </div>${refTagMed}
     `;
-      const avertControls = `
+    const avertControls = `
       <div class="yn-group" id="yn-avert-${realIndex}" title="${avertOui ? (r.ref_sanction ? 'Avertissement ' + r.ref_sanction : 'Avertissement : OUI') : 'Avertissement : NON'}">
         <button type="button" class="yn-btn ${avertOui ? 'active-oui-avert' : ''}" onclick="setNcSanctionInline(${realIndex}, 'avertissement', 'OUI')">OUI</button>
         <button type="button" class="yn-btn ${!avertOui ? 'active-non' : ''}" onclick="setNcSanctionInline(${realIndex}, 'avertissement', 'NON')">NON</button>
@@ -1305,28 +1270,28 @@ function renderNcTable() {
   }).join('');
 }
 
-    async function setNcSanctionInline(index, field, newVal) {
-      const r = allNcList[index];
-      if (!r) return;
-      const currentOui = isSanctionOui(r[field]);
-      const targetOui = newVal === 'OUI';
-      if (currentOui === targetOui && (r[field] === 'OUI' || r[field] === 'NON')) return;
+async function setNcSanctionInline(index, field, newVal) {
+  const r = allNcList[index];
+  if (!r) return;
+  const currentOui = isSanctionOui(r[field]);
+  const targetOui = newVal === 'OUI';
+  if (currentOui === targetOui && (r[field] === 'OUI' || r[field] === 'NON')) return;
 
-      const grpId = field === 'mise' ? `yn-mise-${index}` : `yn-avert-${index}`;
-      const grpEl = document.getElementById(grpId);
-      if (grpEl) grpEl.classList.add('saving');
+  const grpId = field === 'mise' ? `yn-mise-${index}` : `yn-avert-${index}`;
+  const grpEl = document.getElementById(grpId);
+  if (grpEl) grpEl.classList.add('saving');
 
-      const prevVal = r[field];
-      r[field] = newVal;
-      updateKpis();
-      renderNcTable();
+  const prevVal = r[field];
+  r[field] = newVal;
+  updateKpis();
+  renderNcTable();
 
-      try {
-        const team = r._team || r.team;
-        const { data: teamRow, error: fetchErr } = await sb.from('numiplan_teams').select('team, payload').eq('team', team).maybeSingle();
-        if (fetchErr) throw fetchErr;
-        const payload = (teamRow && teamRow.payload) ? teamRow.payload : { nc: [] };
-        if (!Array.isArray(payload.nc)) payload.nc = [];
+  try {
+    const team = r._team || r.team;
+    const { data: teamRow, error: fetchErr } = await sb.from('numiplan_teams').select('team, payload').eq('team', team).maybeSingle();
+    if (fetchErr) throw fetchErr;
+    const payload = (teamRow && teamRow.payload) ? teamRow.payload : { nc: [] };
+    if (!Array.isArray(payload.nc)) payload.nc = [];
 
     let targetIdx = -1;
     if (r.n != null) {
@@ -1337,109 +1302,106 @@ function renderNcTable() {
     }
     if (targetIdx < 0) throw new Error('Enregistrement introuvable dans Supabase');
 
-        payload.nc[targetIdx][field] = newVal;
-        r._idx = targetIdx;
+    payload.nc[targetIdx][field] = newVal;
+    r._idx = targetIdx;
 
-        const { error: saveErr } = await sb.from('numiplan_teams').upsert({
-          team: team,
-          payload: payload,
-          updated_at: new Date().toISOString()
-        }, { onConflict: 'team' });
-        if (saveErr) throw saveErr;
+    const { error: saveErr } = await sb.from('numiplan_teams').upsert({
+      team: team,
+      payload: payload,
+      updated_at: new Date().toISOString()
+    }, { onConflict: 'team' });
+    if (saveErr) throw saveErr;
 
-        if (field === 'mise' && r.n != null) {
-          try { await sb.from('np_nc').update({ mise: newVal, updated_at: new Date().toISOString() }).eq('n', r.n); } catch (e) { }
-        }
-
-        const label = field === 'mise' ? 'Mise en demeure' : 'Avertissement';
-        showToast(`✅ ${label} (${r.sharik}) : ${newVal}`);
-      } catch (err) {
-        console.error('Erreur mise à jour sanction:', err);
-        r[field] = prevVal;
-        updateKpis();
-        renderNcTable();
-        showToast('Erreur sauvegarde : ' + err.message, true);
-      }
+    if (field === 'mise' && r.n != null) {
+      try { await sb.from('np_nc').update({ mise: newVal, updated_at: new Date().toISOString() }).eq('n', r.n); } catch (e) {}
     }
 
-    function _syncChipButtons() {
-      document.getElementById('btn-toggle-recidive')?.classList.toggle('active', filterRecidivesOnly);
-      document.getElementById('btn-toggle-med')?.classList.toggle('active', filterMisesOnly);
-      document.getElementById('btn-toggle-avert')?.classList.toggle('active', filterAvertsOnly);
-    }
+    const label = field === 'mise' ? 'Mise en demeure' : 'Avertissement';
+    showToast(`✅ ${label} (${r.sharik}) : ${newVal}`);
+  } catch (err) {
+    console.error('Erreur mise à jour sanction:', err);
+    r[field] = prevVal;
+    updateKpis();
+    renderNcTable();
+    showToast('Erreur sauvegarde : ' + err.message, true);
+  }
+}
 
-    function filterByKpi(type) {
-      filterRecidivesOnly = false;
-      filterMisesOnly = false;
-      filterAvertsOnly = false;
-      document.getElementById('flt-type').value = '';
-      document.getElementById('flt-search').value = '';
-      if (type === 'mise') {
-        filterMisesOnly = true;
-        showToast('⚖️ Filtrage : Mises en demeure uniquement');
-      } else if (type === 'avertissement') {
-        filterAvertsOnly = true;
-        showToast('⚠️ Filtrage : Avertissements uniquement');
-      } else {
-        document.getElementById('flt-search').value = type;
-      }
-      _syncChipButtons();
-      renderNcTable();
-    }
+function _syncChipButtons() {
+  document.getElementById('btn-toggle-recidive')?.classList.toggle('active', filterRecidivesOnly);
+  document.getElementById('btn-toggle-med')?.classList.toggle('active', filterMisesOnly);
+  document.getElementById('btn-toggle-avert')?.classList.toggle('active', filterAvertsOnly);
+}
 
-    function toggleMisesOnly() {
-      filterMisesOnly = !filterMisesOnly;
-      if (filterMisesOnly) filterAvertsOnly = false;
-      _syncChipButtons();
-      showToast(filterMisesOnly ? '⚖️ Filtrage : Mises en demeure (OUI)' : 'Toutes les non-conformités');
-      renderNcTable();
-    }
+function filterByKpi(type) {
+  filterRecidivesOnly = false;
+  filterMisesOnly = false;
+  filterAvertsOnly = false;
+  document.getElementById('flt-type').value = '';
+  document.getElementById('flt-search').value = '';
+  if (type === 'mise') {
+    filterMisesOnly = true;
+    showToast('⚖️ Filtrage : Mises en demeure uniquement');
+  } else if (type === 'avertissement') {
+    filterAvertsOnly = true;
+    showToast('⚠️ Filtrage : Avertissements uniquement');
+  } else {
+    document.getElementById('flt-search').value = type;
+  }
+  _syncChipButtons();
+  renderNcTable();
+}
 
-    function toggleAvertsOnly() {
-      filterAvertsOnly = !filterAvertsOnly;
-      if (filterAvertsOnly) filterMisesOnly = false;
-      _syncChipButtons();
-      showToast(filterAvertsOnly ? '⚠️ Filtrage : Avertissements (OUI)' : 'Toutes les non-conformités');
-      renderNcTable();
-    }
+function toggleMisesOnly() {
+  filterMisesOnly = !filterMisesOnly;
+  if (filterMisesOnly) filterAvertsOnly = false;
+  _syncChipButtons();
+  showToast(filterMisesOnly ? '⚖️ Filtrage : Mises en demeure (OUI)' : 'Toutes les non-conformités');
+  renderNcTable();
+}
 
-    function toggleRecidivesOnly() {
-      filterRecidivesOnly = !filterRecidivesOnly;
-      _syncChipButtons();
-      if (filterRecidivesOnly) {
-        showToast('🚨 Filtrage actif : Chauffeurs récidivistes (≥ 2 NC)');
-      } else {
-        showToast('Toutes les non-conformités');
-      }
-      renderNcTable();
-    }
+function toggleAvertsOnly() {
+  filterAvertsOnly = !filterAvertsOnly;
+  if (filterAvertsOnly) filterMisesOnly = false;
+  _syncChipButtons();
+  showToast(filterAvertsOnly ? '⚠️ Filtrage : Avertissements (OUI)' : 'Toutes les non-conformités');
+  renderNcTable();
+}
 
-    function resetFilters() {
-      document.getElementById('flt-search').value = '';
-      document.getElementById('flt-type').value = '';
-      document.getElementById('flt-team').value = '';
-      document.getElementById('flt-date-from').value = '';
-      document.getElementById('flt-date-to').value = '';
-      filterRecidivesOnly = false;
-      filterMisesOnly = false;
-      filterAvertsOnly = false;
-      _syncChipButtons();
-      renderNcTable();
-      showToast('Filtres réinitialisés');
-    }
+function toggleRecidivesOnly() {
+  filterRecidivesOnly = !filterRecidivesOnly;
+  _syncChipButtons();
+  if (filterRecidivesOnly) {
+    showToast('🚨 Filtrage actif : Chauffeurs récidivistes (≥ 2 NC)');
+  } else {
+    showToast('Toutes les non-conformités');
+  }
+  renderNcTable();
+}
+
+function resetFilters() {
+  document.getElementById('flt-search').value = '';
+  document.getElementById('flt-type').value = '';
+  document.getElementById('flt-team').value = '';
+  document.getElementById('flt-date-from').value = '';
+  document.getElementById('flt-date-to').value = '';
+  filterRecidivesOnly = false;
+  filterMisesOnly = false;
+  filterAvertsOnly = false;
+  _syncChipButtons();
+  renderNcTable();
+  showToast('Filtres réinitialisés');
+}
 
 function populateDatalists() {
   const drivers = new Set();
   const trucks = new Set();
-
   allDispo.forEach(d => {
     if (d.chauffeur) drivers.add(d.chauffeur.trim().toUpperCase());
     if (d.v) trucks.add(d.v.trim().toUpperCase());
   });
-
   const dlChauffeurs = document.getElementById('dl-chauffeurs');
   const dlVehicules = document.getElementById('dl-vehicules');
-
   if (dlChauffeurs) {
     dlChauffeurs.innerHTML = Array.from(drivers).sort().map(d => `<option value="${d}">`).join('');
   }
@@ -1508,22 +1470,22 @@ function toggleNcTypeFields(type) {
   }
 }
 
-    function openAddNcModal() {
-      document.getElementById('modal-nc-edit-id').value = '';
-      document.getElementById('modal-nc-title').innerHTML = '<i class="fa-solid fa-triangle-exclamation" style="color:#ef4444"></i> Déclarer une Non-Conformité';
-      document.getElementById('modal-nc-date').value = new Date().toISOString().split('T')[0];
-      document.getElementById('modal-nc-team').value = userTeamLock || 'A1';
-      document.getElementById('modal-nc-sharik').value = '';
-      document.getElementById('modal-nc-v').value = '';
-      document.getElementById('modal-nc-type').value = 'Chargé à son compte - Non autorisé';
-      document.getElementById('modal-nc-detail').value = '';
-      document.getElementById('modal-nc-autre').value = '';
-      setModalSanction('mise', 'NON');
-      setModalSanction('avertissement', 'NON');
-      document.getElementById('modal-nc-commission').value = '';
-      toggleNcTypeFields('Chargé à son compte - Non autorisé');
-      document.getElementById('modal-nc').classList.add('active');
-    }
+function openAddNcModal() {
+  document.getElementById('modal-nc-edit-id').value = '';
+  document.getElementById('modal-nc-title').innerHTML = '<i class="fa-solid fa-triangle-exclamation" style="color:#ef4444"></i> Déclarer une Non-Conformité';
+  document.getElementById('modal-nc-date').value = new Date().toISOString().split('T')[0];
+  document.getElementById('modal-nc-team').value = userTeamLock || 'A1';
+  document.getElementById('modal-nc-sharik').value = '';
+  document.getElementById('modal-nc-v').value = '';
+  document.getElementById('modal-nc-type').value = 'Chargé à son compte - Non autorisé';
+  document.getElementById('modal-nc-detail').value = '';
+  document.getElementById('modal-nc-autre').value = '';
+  setModalSanction('mise', 'NON');
+  setModalSanction('avertissement', 'NON');
+  document.getElementById('modal-nc-commission').value = '';
+  toggleNcTypeFields('Chargé à son compte - Non autorisé');
+  document.getElementById('modal-nc').classList.add('active');
+}
 
 function editNcRecord(index) {
   const r = allNcList[index];
@@ -1539,22 +1501,22 @@ function editNcRecord(index) {
   const motif = normalizeMotif(r);
   let detailVal = r.detail || r.autre || r.chgt || r.autorise || r.fausse || r.refus || '';
 
-      const selType = document.getElementById('modal-nc-type');
-      selType.value = motif;
-      if (!selType.value) selType.value = 'Autre';
-      document.getElementById('modal-nc-detail').value = detailVal;
-      document.getElementById('modal-nc-autre').value = (motif === 'Autre') ? (r.autre || detailVal) : '';
-      setModalSanction('mise', isSanctionOui(r.mise) ? 'OUI' : 'NON');
-      setModalSanction('avertissement', isSanctionOui(r.avertissement) ? 'OUI' : 'NON');
-      document.getElementById('modal-nc-commission').value = r.commission || '';
+  const selType = document.getElementById('modal-nc-type');
+  selType.value = motif;
+  if (!selType.value) selType.value = 'Autre';
+  document.getElementById('modal-nc-detail').value = detailVal;
+  document.getElementById('modal-nc-autre').value = (motif === 'Autre') ? (r.autre || detailVal) : '';
+  setModalSanction('mise', isSanctionOui(r.mise) ? 'OUI' : 'NON');
+  setModalSanction('avertissement', isSanctionOui(r.avertissement) ? 'OUI' : 'NON');
+  document.getElementById('modal-nc-commission').value = r.commission || '';
 
-      toggleNcTypeFields(selType.value);
-      document.getElementById('modal-nc').classList.add('active');
-    }
+  toggleNcTypeFields(selType.value);
+  document.getElementById('modal-nc').classList.add('active');
+}
 
-    function closeNcModal() {
-      document.getElementById('modal-nc').classList.remove('active');
-    }
+function closeNcModal() {
+  document.getElementById('modal-nc').classList.remove('active');
+}
 
 async function saveNcRecord() {
   try {
@@ -1562,32 +1524,31 @@ async function saveNcRecord() {
     const isEdit = editIdStr !== '';
     const orig = isEdit ? allNcList[parseInt(editIdStr, 10)] : null;
 
-        const sharik = document.getElementById('modal-nc-sharik').value.trim().toUpperCase();
-        if (!sharik) {
-          alert('Veuillez renseigner le nom du Chauffeur Sharik.');
-          return;
-        }
-        const v = document.getElementById('modal-nc-v').value.trim().toUpperCase();
-        if (!v && !(isEdit && orig && !orig.v)) {
-          alert("Veuillez renseigner l'immatriculation du Véhicule.");
-          return;
-        }
+    const sharik = document.getElementById('modal-nc-sharik').value.trim().toUpperCase();
+    if (!sharik) {
+      alert('Veuillez renseigner le nom du Chauffeur Sharik.');
+      return;
+    }
+    const v = document.getElementById('modal-nc-v').value.trim().toUpperCase();
+    if (!v && !(isEdit && orig && !orig.v)) {
+      alert("Veuillez renseigner l'immatriculation du Véhicule.");
+      return;
+    }
 
-        const team = document.getElementById('modal-nc-team').value || 'A1';
-        const date = document.getElementById('modal-nc-date').value || new Date().toISOString().split('T')[0];
-        const type = document.getElementById('modal-nc-type').value;
-        const detail = document.getElementById('modal-nc-detail').value.trim();
-        const autreDetail = document.getElementById('modal-nc-autre').value.trim();
-        const mise = document.getElementById('modal-nc-mise').value === 'OUI' ? 'OUI' : 'NON';
-        const avertissement = document.getElementById('modal-nc-avertissement').value === 'OUI' ? 'OUI' : 'NON';
-        const commission = document.getElementById('modal-nc-commission').value.trim();
+    const team = document.getElementById('modal-nc-team').value || 'A1';
+    const date = document.getElementById('modal-nc-date').value || new Date().toISOString().split('T')[0];
+    const type = document.getElementById('modal-nc-type').value;
+    const detail = document.getElementById('modal-nc-detail').value.trim();
+    const autreDetail = document.getElementById('modal-nc-autre').value.trim();
+    const mise = document.getElementById('modal-nc-mise').value === 'OUI' ? 'OUI' : 'NON';
+    const avertissement = document.getElementById('modal-nc-avertissement').value === 'OUI' ? 'OUI' : 'NON';
+    const commission = document.getElementById('modal-nc-commission').value.trim();
 
     if (type === 'Autre' && !autreDetail && !detail) {
       alert('Veuillez préciser les faits dans la zone de texte.');
       return;
     }
 
-    // Validation distance 400 km si chargement autorisé
     if (type.includes('Autorisé') && detail) {
       const parts = detail.split(/[\-\➔\→\s]+/).map(p => p.trim().toUpperCase()).filter(p => p.length > 2);
       if (parts.length >= 2) {
@@ -1601,9 +1562,9 @@ async function saveNcRecord() {
 
     showToast('⏳ Enregistrement dans Supabase...');
 
-        const maxN = allNcList.reduce((m, r) => Math.max(m, r.n || 0), 0);
-        const n = (isEdit && orig) ? orig.n : (maxN + 1);
-        const currentUser = (isEdit && orig && orig.cet) ? orig.cet : (sessionStorage.getItem('numiplan_username') || 'ADMIN');
+    const maxN = allNcList.reduce((m, r) => Math.max(m, r.n || 0), 0);
+    const n = (isEdit && orig) ? orig.n : (maxN + 1);
+    const currentUser = (isEdit && orig && orig.cet) ? orig.cet : (sessionStorage.getItem('numiplan_username') || 'ADMIN');
 
     let fausse = '', chgt = '', autorise = '', refus = '', autre = '';
     if (type === 'Chargé à son compte - Autorisé') autorise = detail;
@@ -1613,58 +1574,57 @@ async function saveNcRecord() {
     else if (type === 'Autre') autre = autreDetail || detail;
     else autre = (type + (detail ? ': ' + detail : ''));
 
-        const ncObj = {
-          n: n,
-          sharik: sharik,
-          v: v,
-          type: type,
-          motif: type,
-          detail: detail || autreDetail,
-          fausse: fausse,
-          chgt: chgt,
-          autorise: autorise,
-          refus: refus,
-          autre: autre,
-          date: date,
-          mise: mise,
-          avertissement: avertissement,
-          commission: commission,
-          cet: currentUser,
-          team: team
-        };
-        if (isEdit && orig) {
-          if (orig.ref_sanction) ncObj.ref_sanction = orig.ref_sanction;
-          if (orig.obs_sanction) ncObj.obs_sanction = orig.obs_sanction;
-          if (orig.source_import) ncObj.source_import = orig.source_import;
-        }
+    const ncObj = {
+      n: n,
+      sharik: sharik,
+      v: v,
+      type: type,
+      motif: type,
+      detail: detail || autreDetail,
+      fausse: fausse,
+      chgt: chgt,
+      autorise: autorise,
+      refus: refus,
+      autre: autre,
+      date: date,
+      mise: mise,
+      avertissement: avertissement,
+      commission: commission,
+      cet: currentUser,
+      team: team
+    };
+    if (isEdit && orig) {
+      if (orig.ref_sanction) ncObj.ref_sanction = orig.ref_sanction;
+      if (orig.obs_sanction) ncObj.obs_sanction = orig.obs_sanction;
+      if (orig.source_import) ncObj.source_import = orig.source_import;
+    }
 
-    // 1. Sauvegarder dans numiplan_teams de l'équipe sélectionnée
     const { data: teamRow } = await sb.from('numiplan_teams').select('team, payload').eq('team', team).maybeSingle();
     const currentPayload = (teamRow && teamRow.payload) ? teamRow.payload : { nc: [] };
     if (!Array.isArray(currentPayload.nc)) currentPayload.nc = [];
 
-        if (isEdit && orig) {
-          if (orig._team === team) {
-            let targetIdx = currentPayload.nc.findIndex(x => x.n === orig.n && (x.sharik || '') === (orig.sharik || ''));
-            if (targetIdx < 0 && orig._idx != null) targetIdx = orig._idx;
-            if (targetIdx >= 0) currentPayload.nc[targetIdx] = ncObj;
-            else currentPayload.nc.push(ncObj);
-          } else {
-            if (orig._team) {
-              const { data: oldRow } = await sb.from('numiplan_teams').select('team, payload').eq('team', orig._team).maybeSingle();
-              if (oldRow && oldRow.payload && Array.isArray(oldRow.payload.nc)) {
-                let oldIdx = oldRow.payload.nc.findIndex(x => x.n === orig.n && (x.sharik || '') === (orig.sharik || ''));
-                if (oldIdx < 0 && orig._idx != null) oldIdx = orig._idx;
-                if (oldIdx >= 0) {
-                  oldRow.payload.nc.splice(oldIdx, 1);
-                  await sb.from('numiplan_teams').upsert({
-                    team: orig._team,
-                    payload: oldRow.payload,
-                    updated_at: new Date().toISOString()
-                  }, { onConflict: 'team' });
-                }
-              }
+    if (isEdit && orig) {
+      if (orig._team === team) {
+        let targetIdx = currentPayload.nc.findIndex(x => x.n === orig.n && (x.sharik || '') === (orig.sharik || ''));
+        if (targetIdx < 0 && orig._idx != null) targetIdx = orig._idx;
+        if (targetIdx >= 0) currentPayload.nc[targetIdx] = ncObj;
+        else currentPayload.nc.push(ncObj);
+      } else {
+        if (orig._team) {
+          const { data: oldRow } = await sb.from('numiplan_teams').select('team, payload').eq('team', orig._team).maybeSingle();
+          if (oldRow && oldRow.payload && Array.isArray(oldRow.payload.nc)) {
+            let oldIdx = oldRow.payload.nc.findIndex(x => x.n === orig.n && (x.sharik || '') === (orig.sharik || ''));
+            if (oldIdx < 0 && orig._idx != null) oldIdx = orig._idx;
+            if (oldIdx >= 0) {
+              oldRow.payload.nc.splice(oldIdx, 1);
+              await sb.from('numiplan_teams').upsert({
+                team: orig._team,
+                payload: oldRow.payload,
+                updated_at: new Date().toISOString()
+              }, { onConflict: 'team' });
             }
+          }
+        }
         currentPayload.nc.push(ncObj);
       }
     } else {
@@ -1679,7 +1639,6 @@ async function saveNcRecord() {
 
     if (teamErr) throw teamErr;
 
-    // 2. Synchroniser également dans np_nc
     try {
       await sb.from('np_nc').upsert({
         n: n,
@@ -1701,8 +1660,8 @@ async function saveNcRecord() {
     closeNcModal();
     showToast('✅ Non-conformité enregistrée avec succès !');
 
-          if (!isEdit) sendNcEmail(ncObj, true);
-          loadNcData();
+    if (!isEdit) sendNcEmail(ncObj, true);
+    loadNcData();
 
   } catch (err) {
     console.error('Erreur enregistrement NC:', err);
@@ -1714,29 +1673,29 @@ async function deleteNcRecord(index) {
   const r = allNcList[index];
   if (!r) return;
 
-              const conf = confirm(`Confirmez-vous la suppression de la NC N° ${r.n || ''} concernant ${r.sharik} (${r.v || '—'}) ?`);
-              if (!conf) return;
+  const conf = confirm(`Confirmez-vous la suppression de la NC N° ${r.n || ''} concernant ${r.sharik} (${r.v || '—'}) ?`);
+  if (!conf) return;
 
-              try {
-                showToast('⏳ Suppression en cours...');
-                const team = r._team;
-                const { data: teamRow, error: fetchErr } = await sb.from('numiplan_teams').select('team, payload').eq('team', team).maybeSingle();
-                if (fetchErr) throw fetchErr;
-                const payload = teamRow && teamRow.payload;
+  try {
+    showToast('⏳ Suppression en cours...');
+    const team = r._team;
+    const { data: teamRow, error: fetchErr } = await sb.from('numiplan_teams').select('team, payload').eq('team', team).maybeSingle();
+    if (fetchErr) throw fetchErr;
+    const payload = teamRow && teamRow.payload;
 
-                if (payload && Array.isArray(payload.nc)) {
-                  let targetIdx = payload.nc.findIndex(x => x.n === r.n && (x.sharik || '') === (r.sharik || '') && (x.date || '') === (r.date || ''));
-                  if (targetIdx < 0 && r._idx != null) targetIdx = r._idx;
-                  if (targetIdx >= 0) {
-                    payload.nc.splice(targetIdx, 1);
-                    const { error } = await sb.from('numiplan_teams').upsert({
-                      team: team,
-                      payload: payload,
-                      updated_at: new Date().toISOString()
-                    }, { onConflict: 'team' });
-                    if (error) throw error;
-                  }
-                }
+    if (payload && Array.isArray(payload.nc)) {
+      let targetIdx = payload.nc.findIndex(x => x.n === r.n && (x.sharik || '') === (r.sharik || '') && (x.date || '') === (r.date || ''));
+      if (targetIdx < 0 && r._idx != null) targetIdx = r._idx;
+      if (targetIdx >= 0) {
+        payload.nc.splice(targetIdx, 1);
+        const { error } = await sb.from('numiplan_teams').upsert({
+          team: team,
+          payload: payload,
+          updated_at: new Date().toISOString()
+        }, { onConflict: 'team' });
+        if (error) throw error;
+      }
+    }
 
     if (r.n) {
       try {
@@ -1824,21 +1783,21 @@ function exportNcExcel() {
     const motif = normalizeMotif(r);
     let detailStr = r.detail || r.autre || r.chgt || r.autorise || r.fausse || r.refus || '';
 
-                    return {
-                      'N°': r.n || '',
-                      'Date': r.date || '',
-                      'Équipe': r._team || r.team || '',
-                      'Chauffeur Sharik': r.sharik || '',
-                      'Véhicule': r.v || '',
-                      'Motif': motif,
-                      'Détail / Trajet': detailStr,
-                      'Mise en demeure': isSanctionOui(r.mise) ? 'OUI' : 'NON',
-                      'Avertissement': isSanctionOui(r.avertissement) ? 'OUI' : 'NON',
-                      'Référence Sanction': r.ref_sanction || '',
-                      'Commission': r.commission || '',
-                      'Enregistré par': r.cet || ''
-                    };
-                  });
+    return {
+      'N°': r.n || '',
+      'Date': r.date || '',
+      'Équipe': r._team || r.team || '',
+      'Chauffeur Sharik': r.sharik || '',
+      'Véhicule': r.v || '',
+      'Motif': motif,
+      'Détail / Trajet': detailStr,
+      'Mise en demeure': isSanctionOui(r.mise) ? 'OUI' : 'NON',
+      'Avertissement': isSanctionOui(r.avertissement) ? 'OUI' : 'NON',
+      'Référence Sanction': r.ref_sanction || '',
+      'Commission': r.commission || '',
+      'Enregistré par': r.cet || ''
+    };
+  });
 
   const ws = XLSX.utils.json_to_sheet(exportData);
   XLSX.utils.book_append_sheet(wb, ws, 'Non_Conformites');
