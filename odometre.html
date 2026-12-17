@@ -412,7 +412,7 @@
         title="Afficher uniquement les compteurs anormaux">
         <div class="kpi-title" style="color:#f87171">⚠️ Anomalies de Compteur</div>
         <div class="kpi-val mono" id="kpi-anomalies" style="color:#ef4444">—</div>
-        <div class="kpi-sub">Baisse ou plafond &gt; 5 000 km / 7j</div>
+        <div class="kpi-sub">Baisse ou plafond &gt; 8 000 km / 7j</div>
       </div>
     </div>
 
@@ -556,8 +556,8 @@
     let segmentsDateRange = { min: '', max: '' };
     let pannesByPlate = {};
 
-    // ── PLAFOND KM PARCOURUS : max 5 000 km pour 7 jours (~714 km/jour) ──
-    const ODO_MAX_KM_PER_WEEK = 5000;
+    // ── PLAFOND KM PARCOURUS : max 8 000 km pour 7 jours (~1 143 km/jour) ──
+    const ODO_MAX_KM_PER_WEEK = 8000;
     function getOdoDaysBetween(d1Str, d2Str) {
       if (!d1Str || !d2Str) return 7;
       const d1 = new Date(String(d1Str).slice(0, 10) + 'T00:00:00');
@@ -578,12 +578,14 @@
         if (!isNaN(val) && val > 1000) pts.push({ w, val });
       });
       let isRegression = false;
+      let regressionReason = '';
       let isOverflow = false;
       let overflowReason = '';
       for (let i = 1; i < pts.length; i++) {
         const stepDelta = pts[i].val - pts[i - 1].val;
         if (stepDelta < 0) {
           isRegression = true;
+          regressionReason = `Régression : ${pts[i - 1].w} (${Math.round(pts[i - 1].val).toLocaleString('fr-FR')}) → ${pts[i].w} (${Math.round(pts[i].val).toLocaleString('fr-FR')}) : ${Math.round(stepDelta).toLocaleString('fr-FR')} km`;
         } else {
           const stepDays = getOdoDaysBetween(pts[i - 1].w, pts[i].w);
           const stepMax = getMaxAllowedKm(pts[i - 1].w, pts[i].w);
@@ -607,7 +609,7 @@
         }
         if (delta < 0) delta = 0;
       }
-      return { pts, delta, isRegression, isOverflow, periodMax, overflowReason };
+      return { pts, delta, isRegression, regressionReason, isOverflow, periodMax, overflowReason };
     }
 
     function showToast(msg, isError = false) {
@@ -827,7 +829,7 @@
         return true;
       });
 
-      // Détection des anomalies (compteur qui recule OU dépassement plafond 5 000 km / 7 jours)
+      // Détection des anomalies (compteur qui recule OU dépassement plafond 8 000 km / 7 jours)
       const anomalyPlates = new Set();
       const rowEvalCache = new Map();
       allOdoList.forEach(r => {
@@ -871,14 +873,14 @@
         return (noZ && kmExplByPlateNoZero[noZ] !== undefined) ? kmExplByPlateNoZero[noZ] : 0;
       };
 
-      // Calcul des métriques globales (en excluant les compteurs hors plafond > 5 000 km/7j ou en régression)
+      // Calcul des métriques globales (en excluant uniquement les compteurs hors plafond > 8 000 km/7j ou delta <= 0)
       let totalKm = 0;
       let totalFact = 0;
       let totalOdo = 0;
 
       filtered.forEach(r => {
         const ev = rowEvalCache.get(r.v) || evaluateOdoRow(r, activeWeeks);
-        const deltaVal = (!ev.isOverflow && !ev.isRegression && ev.delta > 0) ? ev.delta : 0;
+        const deltaVal = (!ev.isOverflow && ev.delta > 0) ? ev.delta : 0;
         if (deltaVal > 0) totalKm += deltaVal;
         const kmFact = getKmFacture(r.v);
         if (deltaVal > 0 && kmFact > 0) {
@@ -943,7 +945,7 @@
 
         const norm = String(r.v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
         const kmFact = getKmFacture(r.v);
-        const validDelta = (!ev.isOverflow && !ev.isRegression && delta > 0) ? delta : 0;
+        const validDelta = (!ev.isOverflow && delta > 0) ? delta : 0;
         const racPct = (validDelta > 0 && kmFact > 0) ? (kmFact / validDelta) * 100 : 0;
 
         let racBadge = '<span style="color:var(--txt3)">—</span>';
@@ -974,7 +976,7 @@
         }
 
         const isAnomaly = anomalyPlates.has(r.v);
-        const anomTooltip = ev.isOverflow ? ev.overflowReason : 'Compteur en régression';
+        const anomTooltip = ev.isOverflow ? ev.overflowReason : (ev.regressionReason || 'Compteur en régression');
         const deltaCellHtml = ev.isOverflow
           ? `<span style="color:#f87171;font-weight:800;background:rgba(239,68,68,0.15);border:1px solid rgba(239,68,68,0.5);padding:2px 6px;border-radius:4px;font-size:11px" title="${ev.overflowReason.replace(/"/g, '&quot;')}">⛔ +${Math.round(delta).toLocaleString('fr-FR')}</span>`
           : (delta > 0 ? '+' + Math.round(delta).toLocaleString('fr-FR') : '—');
@@ -1042,7 +1044,7 @@
           odoList.push(found);
         }
 
-        // ── CONTRÔLE PLAFOND STRICT : max 5 000 km / 7 jours (~714 km/jour) ──
+        // ── CONTRÔLE PLAFOND STRICT : max 8 000 km / 7 jours (~1 143 km/jour) ──
         let prevW = null, prevV = null, nextW = null, nextV = null;
         for (let i = 0; i < weeks.length; i++) {
           const wStr = weeks[i];
@@ -1056,7 +1058,7 @@
           const stepDays = getOdoDaysBetween(prevW, dtStr);
           const maxAllowed = getMaxAllowedKm(prevW, dtStr);
           if (stepDelta > maxAllowed) {
-            const msg = `⛔ Saisie bloquée : +${Math.round(stepDelta).toLocaleString('fr-FR')} km en ${stepDays} jour(s) (${prevW} → ${dtStr}) dépasse le plafond maximum autorisé de ${maxAllowed.toLocaleString('fr-FR')} km (5 000 km / 7 jours).\n\nPrécédent relevé : ${Math.round(prevV).toLocaleString('fr-FR')} km\nValeur saisie : ${Math.round(km).toLocaleString('fr-FR')} km\n\nVeuillez vérifier le compteur.`;
+            const msg = `⛔ Saisie bloquée : +${Math.round(stepDelta).toLocaleString('fr-FR')} km en ${stepDays} jour(s) (${prevW} → ${dtStr}) dépasse le plafond maximum autorisé de ${maxAllowed.toLocaleString('fr-FR')} km (8 000 km / 7 jours).\n\nPrécédent relevé : ${Math.round(prevV).toLocaleString('fr-FR')} km\nValeur saisie : ${Math.round(km).toLocaleString('fr-FR')} km\n\nVeuillez vérifier le compteur.`;
             alert(msg);
             showToast(`⛔ Plafond dépassé (max ${maxAllowed.toLocaleString('fr-FR')} km sur ${stepDays}j)`, true);
             return;
@@ -1067,7 +1069,7 @@
           const nextDays = getOdoDaysBetween(dtStr, nextW);
           const nextMax = getMaxAllowedKm(dtStr, nextW);
           if (nextDelta > nextMax) {
-            const msg = `⛔ Saisie bloquée : l'écart vers le relevé suivant (${dtStr} → ${nextW}, ${nextDays}j) serait de +${Math.round(nextDelta).toLocaleString('fr-FR')} km > plafond autorisé de ${nextMax.toLocaleString('fr-FR')} km (5 000 km / 7 jours).`;
+            const msg = `⛔ Saisie bloquée : l'écart vers le relevé suivant (${dtStr} → ${nextW}, ${nextDays}j) serait de +${Math.round(nextDelta).toLocaleString('fr-FR')} km > plafond autorisé de ${nextMax.toLocaleString('fr-FR')} km (8 000 km / 7 jours).`;
             alert(msg);
             showToast(`⛔ Plafond dépassé (max ${nextMax.toLocaleString('fr-FR')} km sur ${nextDays}j)`, true);
             return;
@@ -1126,7 +1128,7 @@
             }
           });
           const ev = evaluateOdoRow(r, activeWeeks);
-          const delta = (!ev.isOverflow && !ev.isRegression && ev.delta > 0) ? ev.delta : 0;
+          const delta = (!ev.isOverflow && ev.delta > 0) ? ev.delta : 0;
           const n = String(r.v || '').replace(/[^A-Z0-9]/gi, '').toUpperCase();
           const noZ = n.replace(/^0+/, '');
           const kmFact = kmExplByPlate[n] !== undefined ? kmExplByPlate[n] : ((noZ && kmExplByPlateNoZero[noZ] !== undefined) ? kmExplByPlateNoZero[noZ] : 0);
